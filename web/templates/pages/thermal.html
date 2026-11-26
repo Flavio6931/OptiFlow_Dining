@@ -1,0 +1,264 @@
+{% extends 'layouts/base.html' %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="eyebrow dark-eyebrow">VISIÓN COMPUTACIONAL · MAPA TÉRMICO</div>
+    <h1>Zonas más transitadas del salón</h1>
+    <p>Analiza vídeos del salón con OpenCV para ver por dónde se camina más en cada horario y qué ruta conviene a los meseros.</p>
+  </div>
+  <button type="button" class="btn btn-outline thermal-print-btn" id="thermal-print">
+    <svg class="ic"><use href="#i-chart"/></svg> Imprimir informe
+  </button>
+</div>
+
+<!-- Franjas horarias -->
+<nav class="thermal-slot-tabs" aria-label="Franja horaria">
+  {% for item in slots %}
+    <a href="?franja={{ item.slot.key }}"
+       class="thermal-slot-tab {% if item.slot.key == slot.key %}active{% endif %}"
+       {% if item.slot.key == slot.key %}aria-current="page"{% endif %}>
+      <strong>{{ item.slot.label }}</strong>
+      <small>{{ item.slot.hours }}</small>
+      <span class="thermal-slot-count">
+        {% if item.count %}{{ item.count }} vídeo{{ item.count|pluralize }}{% else %}Sin datos{% endif %}
+      </span>
+    </a>
+  {% endfor %}
+</nav>
+
+{% if summary %}
+  <div class="simple-kpi-grid four-cards">
+    <div class="simple-kpi-card">
+      <div class="simple-kpi-header">
+        <span class="kpi-icon {% if summary.hottest_level == 'critica' %}red{% elif summary.hottest_level == 'moderada' %}orange{% else %}green{% endif %}">
+          <svg class="ic"><use href="#i-alert"/></svg>
+        </span>
+        <span class="kpi-badge thermal-level-{{ summary.hottest_level }}">
+          {% if summary.hottest_level == 'critica' %}CRÍTICA{% elif summary.hottest_level == 'moderada' %}MODERADA{% else %}NORMAL{% endif %}
+        </span>
+      </div>
+      <div class="simple-kpi-number">Zona {{ summary.hottest_zone }}</div>
+      <div class="simple-kpi-title">Zona más transitada</div>
+      <p class="simple-kpi-desc">
+        {% for z in summary.zones %}{% if forloop.first %}Concentra el {{ z.transit|floatformat:0 }} % del tránsito {{ slot.phrase }}.{% endif %}{% endfor %}
+      </p>
+    </div>
+    <div class="simple-kpi-card">
+      <div class="simple-kpi-header">
+        <span class="kpi-icon blue"><svg class="ic"><use href="#i-users"/></svg></span>
+        <span class="kpi-badge">PERSONAS</span>
+      </div>
+      <div class="simple-kpi-number">{{ summary.people_avg|floatformat:0 }} <span class="denom">/ pico {{ summary.people_peak }}</span></div>
+      <div class="simple-kpi-title">Personas en el encuadre</div>
+      <p class="simple-kpi-desc">Promedio detectado con YOLOX durante los vídeos de esta franja.</p>
+    </div>
+    <div class="simple-kpi-card">
+      <div class="simple-kpi-header">
+        <span class="kpi-icon orange"><svg class="ic"><use href="#i-activity"/></svg></span>
+        <span class="kpi-badge">MOVIMIENTO</span>
+      </div>
+      <div class="simple-kpi-number">{{ summary.activity_pct|floatformat:0 }} %</div>
+      <div class="simple-kpi-title">Superficie con tránsito</div>
+      <p class="simple-kpi-desc">Parte del salón por la que pasó alguien durante el análisis.</p>
+    </div>
+    <div class="simple-kpi-card">
+      <div class="simple-kpi-header">
+        <span class="kpi-icon green"><svg class="ic"><use href="#i-clock"/></svg></span>
+        <span class="kpi-badge">MUESTRA</span>
+      </div>
+      <div class="simple-kpi-number">{{ summary.count }} <span class="denom">vídeo{{ summary.count|pluralize }}</span></div>
+      <div class="simple-kpi-title">Material analizado</div>
+      <p class="simple-kpi-desc">{{ summary.minutes|floatformat:1 }} min de grabación {{ slot.phrase }} ({{ slot.hours }}).</p>
+    </div>
+  </div>
+
+  <div class="two-column thermal-main">
+    <section class="panel-card">
+      <div class="card-heading">
+        <div>
+          <h2>Mapa térmico</h2>
+          <p>Último vídeo de la franja · {{ summary.latest.recorded_at|date:"d/m/Y H:i" }}</p>
+        </div>
+      </div>
+      {% if summary.latest.heatmap_data %}
+        <img class="thermal-heatmap" src="{{ summary.latest.heatmap_data }}"
+             alt="Mapa térmico del tránsito {{ slot.phrase }}: la zona {{ summary.hottest_zone }} es la más transitada">
+      {% endif %}
+      <div class="thermal-scale" aria-hidden="true">
+        <span>Poco tránsito</span><i></i><span>Mucho tránsito</span>
+      </div>
+      <p class="thermal-note">El salón aparece difuminado: el informe no guarda imágenes en las que se reconozca a nadie.</p>
+    </section>
+
+    <section class="panel-card">
+      <div class="card-heading">
+        <div>
+          <h2>Tránsito por zona</h2>
+          <p>Qué parte del movimiento pasa por cada zona (promedio de la franja)</p>
+        </div>
+      </div>
+      <div class="thermal-zone-bars">
+        {% for z in summary.zones %}
+          <div class="thermal-zone-row">
+            <div class="thermal-zone-label">
+              <strong>Zona {{ z.code }}</strong>
+              <span class="badge-tag thermal-tag-{{ z.level }}">
+                {% if z.level == 'critica' %}Crítica{% elif z.level == 'moderada' %}Moderada{% else %}Normal{% endif %}
+              </span>
+            </div>
+            <div class="thermal-bar" role="img" aria-label="Zona {{ z.code }}: {{ z.transit|floatformat:0 }} % del tránsito">
+              <span class="thermal-bar-fill thermal-fill-{{ z.level }}" style="width: {{ z.transit|stringformat:'.1f' }}%"></span>
+            </div>
+            <span class="thermal-zone-pct">{{ z.transit|floatformat:0 }} %</span>
+          </div>
+        {% endfor %}
+      </div>
+      <p class="thermal-note">
+        Crítica: {{ thresholds.critical|floatformat:0 }} % o más del tránsito · Moderada: desde {{ thresholds.moderate|floatformat:0 }} %.
+        Con un reparto equilibrado cada zona tendría ~33 %.
+      </p>
+      <div class="thermal-occupancy">
+        <span>Dónde están las personas:</span>
+        {% for code, pct in summary.occupancy.items %}<strong>Zona {{ code }} {{ pct|floatformat:0 }} %</strong>{% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <section class="panel-card thermal-tips">
+    <div class="card-heading">
+      <div>
+        <h2>Qué deben saber los meseros {{ slot.phrase }}</h2>
+        <p>Resumen para el turno, a partir del tránsito y de las rutas calculadas</p>
+      </div>
+    </div>
+    <ul class="thermal-tip-list">
+      {% for tip in tips %}<li>{{ tip }}</li>{% endfor %}
+    </ul>
+  </section>
+
+  <section class="panel-card">
+    <div class="card-heading">
+      <div>
+        <h2>Rutas recomendadas desde la cocina</h2>
+        <p>Calculadas con el microservicio de rutas evitando los pasillos de las zonas críticas</p>
+      </div>
+    </div>
+    {% if not routes.available %}
+      <p class="thermal-note">El microservicio de rutas no responde: no se pueden calcular las rutas ahora.</p>
+    {% elif routes.rows %}
+      <div class="table-wrap">
+        <table class="simple-table thermal-route-table">
+          <thead>
+            <tr><th>Mesa</th><th>Ruta habitual</th><th>Ruta recomendada</th><th>Indicación</th></tr>
+          </thead>
+          <tbody>
+            {% for r in routes.rows %}
+              <tr>
+                <td><strong>{{ r.table }}</strong><small>Zona {{ r.table_zone }}</small></td>
+                <td>{{ r.usual_distance }} tramos · {{ r.usual_corridor }}<small>Zonas {{ r.usual_zones|join:" → " }}</small></td>
+                <td>{{ r.distance }} tramos · {{ r.corridor }}<small>Zonas {{ r.zones|join:" → " }}</small></td>
+                <td>
+                  {% if r.changed %}
+                    <span class="badge-tag tag-warning">Desvío{% if r.extra > 0 %} +{{ r.extra }}{% endif %}</span>
+                    {% if r.avoids %}<small>Evita el pasillo de la Zona {{ r.avoids|join:", " }}</small>{% endif %}
+                  {% else %}
+                    <span class="badge-tag tag-success">Ruta habitual</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="thermal-note">No hay mesas en el plano.</p>
+    {% endif %}
+  </section>
+{% else %}
+  <div class="panel-card">
+    <div class="simple-empty-box">
+      <div class="empty-icon-circle"><svg class="ic"><use href="#i-activity"/></svg></div>
+      <h3>Aún no hay vídeos analizados {{ slot.phrase }}</h3>
+      <p>
+        {% if can_upload %}Sube abajo un vídeo del salón grabado entre {{ slot.hours }} para ver el mapa térmico de esta franja.
+        {% else %}Cuando el gerente analice un vídeo de esta franja, verás aquí la zona más transitada y las rutas recomendadas.{% endif %}
+      </p>
+    </div>
+  </div>
+{% endif %}
+
+<!-- Comparativa entre franjas -->
+<section class="panel-card thermal-compare">
+  <div class="card-heading">
+    <div>
+      <h2>Comparativa por horario</h2>
+      <p>Zona más transitada en cada franja del día</p>
+    </div>
+  </div>
+  <div class="thermal-compare-grid">
+    {% for item in slots %}
+      <a href="?franja={{ item.slot.key }}" class="thermal-compare-card {% if item.summary %}thermal-level-{{ item.summary.hottest_level }}{% endif %}">
+        <span>{{ item.slot.label }}</span>
+        {% if item.summary %}
+          <strong>Zona {{ item.summary.hottest_zone }}</strong>
+          <small>{% for code, pct in item.summary.transit.items %}{{ code }} {{ pct|floatformat:0 }}%{% if not forloop.last %} · {% endif %}{% endfor %}</small>
+        {% else %}
+          <strong>—</strong><small>Sin vídeos</small>
+        {% endif %}
+      </a>
+    {% endfor %}
+  </div>
+</section>
+
+{% if can_upload %}
+  <section class="panel-card thermal-upload">
+    <div class="card-heading">
+      <div>
+        <h2>Analizar un vídeo del salón</h2>
+        <p>Vídeo de una cámara fija (MP4, WebM, MOV, AVI o MKV, hasta 60 MB). Se analizan los primeros 3 minutos.</p>
+      </div>
+    </div>
+    <form id="thermal-upload-form" class="thermal-upload-form">
+      <label>
+        <span>Vídeo</span>
+        <input type="file" name="file" accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,video/x-matroska,.mp4,.webm,.mov,.avi,.mkv,.m4v" required>
+      </label>
+      <label>
+        <span>¿Cuándo se grabó?</span>
+        <input type="datetime-local" name="recorded_at" value="{{ now_local }}" required>
+        <small>Decide la franja horaria del informe.</small>
+      </label>
+      <button type="submit" class="btn btn-primary" id="thermal-submit">Analizar con OpenCV <span>→</span></button>
+    </form>
+    <p class="thermal-status" id="thermal-status" role="status" aria-live="polite"></p>
+  </section>
+{% endif %}
+
+{% if recent %}
+  <section class="panel-card">
+    <div class="card-heading">
+      <div>
+        <h2>Últimos vídeos analizados</h2>
+        <p>Cada vídeo cuenta en la franja de su hora de grabación</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="simple-table">
+        <thead><tr><th>Grabado</th><th>Franja</th><th>Vídeo</th><th>Zona más transitada</th><th>Duración</th></tr></thead>
+        <tbody>
+          {% for a in recent %}
+            <tr>
+              <td>{{ a.recorded_at|date:"d/m/Y H:i" }}</td>
+              <td>{{ a.get_slot_display }}</td>
+              <td>{{ a.filename|truncatechars:40 }}</td>
+              <td>Zona {{ a.hottest_zone|default:"—" }}</td>
+              <td>{{ a.duration_s|floatformat:0 }} s</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

@@ -133,3 +133,36 @@ class AdminNotification(models.Model):
     def __str__(self):
         return f'{self.title} ({"Leída" if self.read else "Pendiente"})'
 
+
+
+class ThermalAnalysis(models.Model):
+    """Mapa térmico de un vídeo del salón: reparto de tránsito y ocupación por zona en una franja."""
+    SLOT_CHOICES = [
+        ('desayuno', 'Desayuno'),
+        ('almuerzo', 'Almuerzo'),
+        ('tarde', 'Tarde'),
+        ('cena', 'Cena'),
+    ]
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    filename = models.CharField(max_length=180)
+    recorded_at = models.DateTimeField(help_text='Fecha y hora en que se grabó el vídeo.')
+    slot = models.CharField(max_length=12, choices=SLOT_CHOICES)
+    duration_s = models.FloatField(default=0)
+    people_avg = models.FloatField(default=0)
+    people_peak = models.PositiveIntegerField(default=0)
+    activity_pct = models.FloatField(default=0)
+    zone_transit = models.JSONField(default=dict)
+    zone_occupancy = models.JSONField(default=dict)
+    hottest_zone = models.CharField(max_length=1, blank=True)
+    heat_grid = models.JSONField(default=list)
+    # Imagen difuminada del mapa térmico (sin personas reconocibles), para mostrarla siempre en el
+    # informe; la copia de archivo va a S3 (s3_key) cuando está configurado.
+    heatmap_data = models.TextField(blank=True)
+    s3_key = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-recorded_at']
+
+    def __str__(self):
+        return f'{self.filename} ({self.get_slot_display()}): zona {self.hottest_zone or "-"}'

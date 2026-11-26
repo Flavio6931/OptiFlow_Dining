@@ -11,6 +11,7 @@
     OptiFlow.initRouting?.();
     OptiFlow.initCadTables?.();
     OptiFlow.initVisionZones?.();
+    OptiFlow.initThermalReport?.();
   }
 
   if (document.readyState === 'loading') {

@@ -7124,3 +7124,348 @@ select,
   flex-shrink: 0;
   margin: 0;
 }
+
+/* ===== Mapa térmico (pages/thermal.html · thermal_report.js) ===== */
+.thermal-print-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.thermal-slot-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.thermal-slot-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.thermal-slot-tab small {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.thermal-slot-tab:hover,
+.thermal-slot-tab:focus-visible {
+  border-color: rgba(255, 105, 56, 0.5);
+}
+
+.thermal-slot-tab.active {
+  border-color: var(--orange);
+  background: var(--soft-orange);
+}
+
+.thermal-slot-count {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: #ffb38a;
+}
+
+.thermal-main {
+  margin-top: 22px;
+}
+
+.thermal-heatmap {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+}
+
+.thermal-scale {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.thermal-scale i {
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  /* misma escala que cv2.COLORMAP_JET */
+  background: linear-gradient(90deg, #00008f, #0000ff, #00ffff, #ffff00, #ff0000, #800000);
+}
+
+.thermal-note {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.thermal-zone-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.thermal-zone-row {
+  display: grid;
+  grid-template-columns: 150px 1fr 52px;
+  align-items: center;
+  gap: 12px;
+}
+
+.thermal-zone-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.thermal-bar {
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.thermal-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.thermal-fill-normal {
+  background: var(--green);
+}
+
+.thermal-fill-moderada {
+  background: var(--yellow);
+}
+
+.thermal-fill-critica {
+  background: var(--red);
+}
+
+.thermal-zone-pct {
+  text-align: right;
+  font-weight: 800;
+}
+
+.thermal-tag-normal {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.thermal-tag-moderada {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.thermal-tag-critica {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.kpi-badge.thermal-level-critica {
+  color: #fca5a5;
+}
+
+.kpi-badge.thermal-level-moderada {
+  color: #fcd34d;
+}
+
+.thermal-occupancy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.thermal-occupancy strong {
+  color: var(--ink);
+}
+
+.thermal-tips,
+.thermal-compare,
+.thermal-upload,
+.thermal-route-table {
+  margin-top: 22px;
+}
+
+.thermal-tip-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.5;
+}
+
+.thermal-route-table td small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.thermal-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.thermal-compare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  background: var(--panel-soft);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.thermal-compare-card span {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.thermal-compare-card strong {
+  font-size: 20px;
+}
+
+.thermal-compare-card small {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.thermal-compare-card.thermal-level-normal {
+  border-left-color: var(--green);
+}
+
+.thermal-compare-card.thermal-level-moderada {
+  border-left-color: var(--yellow);
+}
+
+.thermal-compare-card.thermal-level-critica {
+  border-left-color: var(--red);
+}
+
+.thermal-upload-form {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr auto;
+  gap: 16px;
+  align-items: end;
+}
+
+.thermal-upload-form label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0; /* el campo de archivo tiene un ancho propio que desbordaría en móvil */
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.thermal-upload-form small {
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+
+.thermal-upload-form input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  color: var(--ink);
+  font-size: 16px; /* evita el zoom automático en móviles */
+}
+
+.thermal-status {
+  margin-top: 14px;
+  font-size: 13.5px;
+  min-height: 20px;
+}
+
+.thermal-status[data-state='busy'] {
+  color: #ffd2bd;
+}
+
+.thermal-status[data-state='ok'] {
+  color: #6ee7b7;
+}
+
+.thermal-status[data-state='error'] {
+  color: #fca5a5;
+}
+
+@media (max-width: 900px) {
+  .thermal-slot-tabs,
+  .thermal-compare-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .thermal-upload-form {
+    grid-template-columns: 1fr;
+  }
+
+  .thermal-zone-row {
+    grid-template-columns: 1fr 52px;
+  }
+
+  .thermal-zone-row .thermal-bar {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+/* Informe impreso: solo el contenido del informe */
+@media print {
+  .sidebar,
+  .topbar,
+  .thermal-upload,
+  .thermal-print-btn {
+    display: none !important;
+  }
+
+  .main-content {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .panel-card,
+  .simple-kpi-card {
+    break-inside: avoid;
+  }
+}
+
+/* En escritorio el mapa térmico ocupa más ancho que las barras de zonas */
+@media (min-width: 1100px) {
+  .two-column.thermal-main {
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  }
+}

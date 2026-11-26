@@ -15,6 +15,7 @@ urlpatterns = [
     path('indicadores/', views.analytics_view, name='analytics'),
     path('plano/', views.layout_view, name='layout'),
     path('vision/', views.vision_view, name='vision'),
+    path('mapa-termico/', views.thermal_view, name='thermal'),
     path('perfil/', views.profile_view, name='profile'),
     # Endpoints de API REST (Django REST Framework)
     path('api/rutas/', views.api_route, name='api_route'),
@@ -28,6 +29,7 @@ urlpatterns = [
     path('api/mesas/<str:code>/', views.api_update_table, name='api_update_table'),
     path('api/vision/', views.api_vision, name='api_vision'),
     path('api/vision/en-vivo/', views.api_vision_live, name='api_vision_live'),
+    path('api/vision/termico/', views.api_thermal, name='api_thermal'),
     path('api/vision/ultima/', views.api_latest_vision, name='api_latest_vision'),
     path('api/notificaciones/resumen/', views.api_notifications_summary, name='api_notifications_summary'),
     path('api/notificaciones/<int:pk>/leer/', views.api_mark_notification_read, name='api_mark_notification_read'),

@@ -20,6 +20,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import RedirectResponse
 import numpy as np
 
+from .thermal import THERMAL_MAX_SIZE, thermal_bytes
+
 app = FastAPI(
     title='OptiFlow · Visión con OpenCV',
     version='3.0.0',
@@ -499,5 +501,22 @@ async def detect(file: UploadFile = File(...), mode: str = LIVE_DEFAULT_MODE) ->
 
     try:
         return await asyncio.to_thread(detect_bytes, raw, mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _thermal_people(frame: np.ndarray) -> List[Tuple[float, float, float, float, float]]:
+    """Personas de un fotograma para el mapa térmico (modo normal en vivo: rápido y suficiente)."""
+    return _detect_people(frame, live_mode='normal')[0]
+
+
+@app.post('/thermal')
+async def thermal(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Vídeo del salón: mapa térmico de tránsito y ocupación por zona (ver thermal.py)."""
+    raw = await file.read(THERMAL_MAX_SIZE + 1)
+    if len(raw) > THERMAL_MAX_SIZE:
+        raise HTTPException(status_code=413, detail='El vídeo supera 60 MB.')
+    try:
+        return await asyncio.to_thread(thermal_bytes, raw, file.filename or '', _thermal_people)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

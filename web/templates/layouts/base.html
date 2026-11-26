@@ -122,6 +122,10 @@
           </a>
         {% endif %}
 
+        <a href="{% url 'thermal' %}" class="nav-link {% if active == 'thermal' %}active{% endif %}">
+          <svg class="ic"><use href="#i-activity"/></svg>Mapa térmico
+        </a>
+
         <a href="{% url 'profile' %}" class="nav-link {% if active == 'profile' %}active{% endif %}">
           <svg class="ic"><use href="#i-users"/></svg>Mi Perfil y Cuenta
         </a>
@@ -240,6 +244,7 @@
   <script src="{% static 'js/modules/routing.js' %}?v=20261031_mobile_v4" defer></script>
   <script src="{% static 'js/modules/cad_tables.js' %}?v=20261031_mobile_v4" defer></script>
   <script src="{% static 'js/modules/vision_zones.js' %}?v=20261031_mobile_v4" defer></script>
+  <script src="{% static 'js/modules/thermal_report.js' %}?v=20261031_mobile_v4" defer></script>
   <script src="{% static 'js/app.js' %}?v=20261031_mobile_v4" defer></script>
   {% block scripts %}
   {% endblock %}

@@ -2,6 +2,7 @@
 from ..services import (
     ServiceUnavailable,
     analyze_image,
+    analyze_thermal_video,
     calculate_route,
     detect_live_frame,
     get_s3_presigned_url,
@@ -30,6 +31,7 @@ from .auth_profile import (
     register_view,
 )
 from .helpers import drf_role_required, page_context, role_for, role_required
+from .thermal import api_thermal, thermal_view
 from .pages import (
     analytics_view,
     dashboard,
@@ -42,6 +44,7 @@ from .pages import (
 __all__ = [
     'ServiceUnavailable',
     'analyze_image',
+    'analyze_thermal_video',
     'detect_live_frame',
     'calculate_route',
     'optional_upload_s3',
@@ -72,6 +75,8 @@ __all__ = [
     'api_update_layout_dimensions',
     'api_vision',
     'api_vision_live',
+    'api_thermal',
+    'thermal_view',
     'api_latest_vision',
     'api_mark_notification_read',
     'api_notifications_summary',

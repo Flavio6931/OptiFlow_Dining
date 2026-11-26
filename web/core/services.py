@@ -163,6 +163,42 @@ def detect_live_frame(raw: bytes, mime: str, mode: str = 'rapido') -> Tuple[int,
         raise ServiceUnavailable('El microservicio OpenCV no está disponible.') from exc
 
 
+def analyze_thermal_video(name: str, raw: bytes, mime: str) -> Tuple[int, Dict[str, Any]]:
+    """Envía un vídeo del salón al microservicio OpenCV (POST /thermal) para el mapa térmico.
+
+    Returns:
+        Tupla (código_http, datos_respuesta).
+    """
+    try:
+        response = requests.post(
+            f"{settings.VISION_SERVICE_URL}/thermal",
+            files={'file': (name, raw, mime)},
+            timeout=300,  # ~6 s por cada 15 s de vídeo; hasta 3 minutos de vídeo
+        )
+        data = response.json()
+        if response.status_code in (400, 413, 422):
+            return response.status_code, data
+        response.raise_for_status()
+        return 200, data
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Fallo al contactar el microservicio de visión para el mapa térmico (%s).", exc)
+        # Fallback local automático para desarrollo sin el microservicio
+        try:
+            root = Path(__file__).resolve().parents[2]
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            from services.vision.main import _thermal_people, thermal_bytes
+
+            try:
+                return 200, thermal_bytes(raw, name, _thermal_people)
+            except ValueError as ve:
+                return 400, {'detail': str(ve)}
+        except (ImportError, ModuleNotFoundError, AttributeError) as local_err:
+            logger.debug("Fallback local del mapa térmico no disponible: %s", local_err)
+
+        raise ServiceUnavailable('El microservicio OpenCV no está disponible.') from exc
+
+
 def _get_s3_client(config=None):
     """Construye el cliente de Amazon S3 con credenciales de entorno si están presentes."""
     import boto3

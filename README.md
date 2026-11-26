@@ -50,6 +50,7 @@ Al iniciar con `ENABLE_DEMO_USERS=1` en `.env`, la consola de `iniciar.cmd` mues
 | **Saturación** | Semáforo por zonas (`A` Jardín, `B` Central, `C` Terraza) según minutos de permanencia: Normal (`≤ 2 min`), Moderada (`2.1–4 min`) y Crítica (`> 4 min`). |
 | **Indicadores** | Reporte claro de viajes realizados (directos vs. desvíos), entregas/retiros y tiempos por zona. |
 | **Visión OpenCV** | Conteo de personas desde foto o cámara en vivo (**YOLOX-S** de OpenCV Zoo con respaldo MobileNet-SSD/Haar/HOG). Actualiza automáticamente la saturación de las zonas para que Dijkstra esquive cuellos de botella. |
+| **Mapa térmico** | Analiza vídeos del salón con OpenCV (sustracción de fondo **MOG2** para el tránsito + **YOLOX** para la ocupación) y genera, por franja horaria (desayuno, almuerzo, tarde, cena), el reparto del tránsito por zona, la zona más afectada y las **rutas recomendadas** de la cocina a cada mesa evitando los pasillos críticos. Lo consulta todo el personal; los vídeos los sube el gerente. |
 | **Cloud AWS S3** | Resguardo opcional de las fotografías analizadas en un bucket S3 privado (si no hay claves AWS configuradas, opera en modo local sin bloquear la app). |
 
 ---
@@ -67,7 +68,7 @@ flowchart LR
 
 * **`web/` (Puerto `8000`):** Interfaz, autenticación, roles, APIs REST (DRF), gestión del plano (`config/salon.json`) y conexión con AWS S3.
 * **`services/routing/` (Puerto `8001`):** Microservicio FastAPI con algoritmo Dijkstra (`/route`, `/layout`, `/health`).
-* **`services/vision/` (Puerto `8002`):** Microservicio FastAPI con OpenCV DNN (`/analyze`, `/detect`, `/health`).
+* **`services/vision/` (Puerto `8002`):** Microservicio FastAPI con OpenCV DNN (`/analyze`, `/detect`, `/thermal`, `/health`).
 
 ---
 
@@ -99,13 +100,13 @@ OptiFlow_Dining/
 Con el entorno virtual creado, ejecuta desde la raíz del proyecto:
 
 ```powershell
-# 1. Suite principal de Django (61 pruebas)
+# 1. Suite principal de Django (75 pruebas)
 .\.venv\Scripts\python.exe web\manage.py test core
 
 # 2. Microservicio de Ruteo Dijkstra (7 pruebas)
 .\.venv\Scripts\python.exe -m unittest discover -s services\routing -p "test_*.py"
 
-# 3. Microservicio de Visión OpenCV (12 pruebas)
+# 3. Microservicio de Visión OpenCV (15 pruebas)
 .\.venv\Scripts\python.exe -m unittest discover -s services\vision -p "test_*.py"
 ```
 

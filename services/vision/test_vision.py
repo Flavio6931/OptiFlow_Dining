@@ -123,5 +123,60 @@ class LiveDetectionTests(unittest.TestCase):
         self.assertEqual(result['zone_counts']['C'], 1)
 
 
+
+class ThermalMapTests(unittest.TestCase):
+    """Mapa térmico de vídeos (thermal.py) con un vídeo sintético y sin detector real."""
+
+    @staticmethod
+    def _video(seconds=4, fps=15, x_range=(470, 600)) -> bytes:
+        """Fondo fijo con un rectángulo que va y viene dentro de x_range (tercio derecho = Zona C)."""
+        import os
+        import tempfile
+
+        handle, path = tempfile.mkstemp(suffix='.avi')
+        os.close(handle)
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), fps, (640, 360))
+        span = x_range[1] - x_range[0] - 30
+        for i in range(seconds * fps):
+            frame = np.full((360, 640, 3), 90, np.uint8)
+            cv2.rectangle(frame, (0, 300), (640, 360), (60, 60, 60), -1)
+            x = x_range[0] + abs((i * 8) % (2 * span) - span)
+            cv2.rectangle(frame, (x, 150), (x + 30, 280), (240, 240, 240), -1)
+            writer.write(frame)
+        writer.release()
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+        os.remove(path)
+        return raw
+
+    def test_movement_in_right_third_makes_zone_c_hottest(self):
+        from services.vision.thermal import thermal_bytes
+
+        result = thermal_bytes(self._video(), 'salon.avi', lambda frame: [])
+        self.assertEqual(result['hottest_zone'], 'C')
+        self.assertGreater(result['zone_transit']['C'], 60)
+        self.assertLess(result['zone_transit']['A'], 10)
+        self.assertTrue(result['heatmap_image'].startswith('data:image/jpeg;base64,'))
+        self.assertEqual(len(result['heat_grid']), 36)
+        self.assertEqual(result['people_peak'], 0)
+
+    def test_people_feet_feed_occupancy(self):
+        from services.vision.thermal import thermal_bytes
+
+        person = (40.0, 100.0, 40.0, 120.0, 0.9)  # pies en x=60: tercio izquierdo (Zona A)
+        result = thermal_bytes(self._video(), 'salon.avi', lambda frame: [person])
+        self.assertEqual(result['people_peak'], 1)
+        self.assertGreater(result['zone_occupancy']['A'], 90)
+
+    def test_rejects_non_video_short_and_broken_files(self):
+        from services.vision.thermal import thermal_bytes
+
+        with self.assertRaises(ValueError):
+            thermal_bytes(b'x', 'foto.jpg', lambda frame: [])
+        with self.assertRaises(ValueError):
+            thermal_bytes(b'no es un video', 'roto.mp4', lambda frame: [])
+        with self.assertRaises(ValueError):
+            thermal_bytes(self._video(seconds=1), 'corto.avi', lambda frame: [])
+
 if __name__ == '__main__':
     unittest.main()
