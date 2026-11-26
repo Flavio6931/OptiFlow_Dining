@@ -7,8 +7,9 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 
-from ..models import ThermalAnalysis
+from ..models import CameraCalibration, TableState, ThermalAnalysis, Zone
 from ..services import ServiceUnavailable
+from ..table_occupancy import classify_tables
 from ..thermal import CRITICAL_SHARE, MIN_ACTIVITY_PCT, slot_for, summarize, waiter_tips, zone_levels, SLOTS_BY_KEY
 from .base import NO_STORAGE, OperationalTestCase
 
@@ -25,6 +26,13 @@ THERMAL_RESULT = {
     'heat_grid': [[0.0]],
     'heatmap_image': HEATMAP,
     'elapsed_s': 5.7,
+    'timeline_step_s': 0.5,
+    'heat_timeline': [[[0, 50]], [[10, 100]]],
+    # Personas con los pies junto a la Mesa 01 (nodo 1,1: punto aproximado 0,3 · 0,3)
+    'people_timeline': [
+        {'t': 0.0, 'people': [[0.28, 0.1, 0.04, 0.2], [0.3, 0.12, 0.04, 0.18]]},
+        {'t': 0.5, 'people': [[0.28, 0.1, 0.04, 0.2]]},
+    ],
 }
 
 
@@ -36,7 +44,8 @@ class SlotAndLevelTests(TestCase):
     """Reglas del informe sin base de datos ni servicios."""
 
     def test_slot_for_each_hour_range(self):
-        cases = {7: 'desayuno', 11: 'almuerzo', 15: 'almuerzo', 16: 'tarde', 19: 'cena', 23: 'cena', 2: 'cena'}
+        cases = {6: 'desayuno', 10: 'desayuno', 11: 'almuerzo', 14: 'almuerzo', 15: 'tarde', 17: 'tarde',
+                 18: 'cena', 21: 'cena', 22: None, 2: None, 5: None}
         for hour, slot in cases.items():
             with self.subTest(hour=hour):
                 self.assertEqual(slot_for(datetime(2026, 11, 26, hour, 30, tzinfo=LOCAL)), slot)
@@ -164,3 +173,110 @@ class ThermalReportTests(OperationalTestCase):
         self.assertEqual(_corridor(['0,2', '1,2', '2,2', '2,3'], layout), 'pasillo central')
         self.assertEqual(_corridor(['0,2', '0,1', '0,0', '1,0', '2,0', '2,1'], layout), 'pasillo superior')
         self.assertEqual(_corridor(['0,2', '0,3', '0,4', '1,4', '2,4', '2,3'], layout), 'pasillo inferior')
+
+
+class SlotAndTableUploadTests(OperationalTestCase):
+    """Franja según la hora, horario de servicio y actualización del plano de mesas."""
+
+    def _post(self, **data):
+        self.client.force_login(self.manager)
+        video = SimpleUploadedFile('salon.mp4', b'video', content_type='video/mp4')
+        return self.client.post(reverse('api_thermal'), {'file': video, **data})
+
+    @patch('core.views.optional_upload_s3', return_value=NO_STORAGE)
+    @patch('core.views.analyze_thermal_video', return_value=(200, THERMAL_RESULT))
+    def test_hour_outside_chosen_slot_goes_to_its_own_slot(self, _thermal, _s3):
+        response = self._post(fecha='2026-11-26', hora='16:30', franja='almuerzo')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['slot'], 'tarde')
+        self.assertIn('pertenece a tarde', response.json()['slot_note'])
+        self.assertEqual(ThermalAnalysis.objects.get().slot, 'tarde')
+
+    @patch('core.views.analyze_thermal_video')
+    def test_closed_hours_are_rejected_before_analyzing(self, mocked_thermal):
+        response = self._post(fecha='2026-11-26', hora='23:15', franja='cena')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('el restaurante está cerrado', response.json()['error'])
+        mocked_thermal.assert_not_called()
+
+    @patch('core.views.optional_upload_s3', return_value=NO_STORAGE)
+    @patch('core.views.analyze_thermal_video', return_value=(200, THERMAL_RESULT))
+    def test_upload_with_apply_updates_tables_and_zones(self, _thermal, _s3):
+        response = self._post(fecha='2026-11-26', hora='13:00', franja='almuerzo', aplicar='1')
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertTrue(data['applied'])
+        self.assertEqual(len(data['heat_timeline']), 2)
+        mesa01 = next(t for t in data['tables'] if t['table'] == 'mesa01')
+        self.assertEqual(mesa01['state'], 'ocupada')
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'ocupada')
+        self.assertEqual(TableState.objects.get(code='mesa08').state, 'disponible')
+        # B y C tienen el 49 % del tránsito: críticas; A (2 %) vuelve a normal
+        self.assertEqual(Zone.objects.get(code='B').level, 'critica')
+        self.assertEqual(Zone.objects.get(code='A').level, 'normal')
+
+    @patch('core.views.optional_upload_s3', return_value=NO_STORAGE)
+    @patch('core.views.analyze_thermal_video', return_value=(200, THERMAL_RESULT))
+    def test_upload_without_apply_leaves_the_floor_alone(self, _thermal, _s3):
+        TableState.objects.filter(code='mesa01').update(state='disponible')
+        response = self._post(fecha='2026-11-26', hora='13:00')
+        self.assertFalse(response.json()['applied'])
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'disponible')
+        self.assertEqual(ThermalAnalysis.objects.get().table_states['mesa01']['state'], 'ocupada')
+
+    def test_calibration_validates_and_merges_points(self):
+        self.client.force_login(self.manager)
+        url = reverse('api_thermal_calibration')
+        bad_table = self.client.post(url, {'points': {'mesa99': [0.5, 0.5]}}, content_type='application/json')
+        self.assertEqual(bad_table.status_code, 400)
+        outside = self.client.post(url, {'points': {'mesa01': [1.5, 0.5]}}, content_type='application/json')
+        self.assertEqual(outside.status_code, 400)
+        ok = self.client.post(url, {'points': {'mesa01': [0.7, 0.8]}}, content_type='application/json')
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(CameraCalibration.current().points, {'mesa01': [0.7, 0.8]})
+        self.client.force_login(self.waiter)
+        denied = self.client.post(url, {'points': {'mesa01': [0.1, 0.1]}}, content_type='application/json')
+        self.assertEqual(denied.status_code, 403)
+
+    def test_apply_recomputes_tables_with_new_calibration(self):
+        analysis = ThermalAnalysis.objects.create(
+            user=self.manager, filename='v.mp4', slot='almuerzo', duration_s=10, activity_pct=30,
+            recorded_at=datetime(2026, 11, 26, 13, 0, tzinfo=LOCAL), zone_transit={'A': 30, 'B': 35, 'C': 35},
+            people_timeline=THERMAL_RESULT['people_timeline'],
+        )
+        # La Mesa 05 se ubica justo donde están las personas: ella queda ocupada y la 01, libre
+        CameraCalibration.objects.create(pk=1, points={'mesa05': [0.3, 0.3], 'mesa01': [0.9, 0.9]})
+        self.client.force_login(self.manager)
+        response = self.client.post(reverse('api_thermal_apply', args=[analysis.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(TableState.objects.get(code='mesa05').state, 'ocupada')
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'disponible')
+        analysis.refresh_from_db()
+        self.assertTrue(analysis.applied_to_floor)
+
+
+class TableOccupancyTests(TestCase):
+    """Reglas de ocupación por mesa sin servicios."""
+
+    POINTS = {'m1': (0.2, 0.5), 'm2': (0.8, 0.5)}
+
+    @staticmethod
+    def _sample(*feet):
+        # caja de 0,04 × 0,2 cuyos pies quedan en el punto dado
+        return {'people': [[x - 0.02, y - 0.2, 0.04, 0.2] for x, y in feet]}
+
+    def test_presence_decides_occupied_active_or_available(self):
+        timeline = [
+            self._sample((0.2, 0.5)),
+            self._sample((0.2, 0.5), (0.8, 0.5)),
+            self._sample((0.21, 0.5)),
+            self._sample(),
+        ]
+        states = classify_tables(timeline, self.POINTS)
+        self.assertEqual(states['m1']['state'], 'ocupada')  # 3 de 4 muestras
+        self.assertEqual(states['m2']['state'], 'activa')  # 1 de 4: alguien pasó o atendió
+        self.assertEqual(classify_tables([self._sample()], self.POINTS)['m1']['state'], 'disponible')
+
+    def test_people_far_from_every_table_are_not_assigned(self):
+        states = classify_tables([self._sample((0.5, 0.05))], self.POINTS)
+        self.assertEqual({s['state'] for s in states.values()}, {'disponible'})

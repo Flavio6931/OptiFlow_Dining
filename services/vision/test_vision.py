@@ -159,6 +159,12 @@ class ThermalMapTests(unittest.TestCase):
         self.assertTrue(result['heatmap_image'].startswith('data:image/jpeg;base64,'))
         self.assertEqual(len(result['heat_grid']), 36)
         self.assertEqual(result['people_peak'], 0)
+        # Línea de tiempo para el reproductor: una instantánea por muestra y el calor solo crece
+        self.assertEqual(len(result['heat_timeline']), result['samples'])
+        self.assertEqual((len(result['heat_timeline'][0]), len(result['heat_timeline'][0][0])), (18, 32))
+        totals = [sum(map(sum, frame)) for frame in result['heat_timeline']]
+        self.assertEqual(totals, sorted(totals))
+        self.assertEqual(max(map(max, result['heat_timeline'][-1])), 100)
 
     def test_people_feet_feed_occupancy(self):
         from services.vision.thermal import thermal_bytes
@@ -167,6 +173,9 @@ class ThermalMapTests(unittest.TestCase):
         result = thermal_bytes(self._video(), 'salon.avi', lambda frame: [person])
         self.assertEqual(result['people_peak'], 1)
         self.assertGreater(result['zone_occupancy']['A'], 90)
+        x, y, w, h = result['people_timeline'][0]['people'][0]
+        self.assertAlmostEqual(x + w / 2, 60 / 640, places=2)  # pies normalizados al ancho del fotograma
+        self.assertAlmostEqual(y + h, 220 / 360, places=2)
 
     def test_rejects_non_video_short_and_broken_files(self):
         from services.vision.thermal import thermal_bytes

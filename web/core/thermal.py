@@ -26,17 +26,20 @@ class Slot:
     label: str
     hours: str
     start: int  # hora local de inicio (incluida)
-    end: int  # hora local de fin (excluida); menor que start si cruza la medianoche
+    end: int  # hora local de fin (excluida)
     phrase: str  # cómo se nombra en una frase: "en el almuerzo", "por la tarde"
 
 
+# Franjas seguidas dentro del horario de servicio (06:00 – 22:00): 5, 4, 3 y 4 horas. Fuera de
+# ese horario el restaurante está cerrado y un vídeo no pertenece a ninguna franja.
 SLOTS = (
     Slot('desayuno', 'Desayuno', '06:00 – 11:00', 6, 11, 'en el desayuno'),
-    Slot('almuerzo', 'Almuerzo', '11:00 – 16:00', 11, 16, 'en el almuerzo'),
-    Slot('tarde', 'Tarde', '16:00 – 19:00', 16, 19, 'por la tarde'),
-    Slot('cena', 'Cena', '19:00 – 06:00', 19, 6, 'en la cena'),
+    Slot('almuerzo', 'Almuerzo', '11:00 – 15:00', 11, 15, 'en el almuerzo'),
+    Slot('tarde', 'Tarde', '15:00 – 18:00', 15, 18, 'por la tarde'),
+    Slot('cena', 'Cena', '18:00 – 22:00', 18, 22, 'en la cena'),
 )
 SLOTS_BY_KEY = {s.key: s for s in SLOTS}
+SERVICE_HOURS = f'{SLOTS[0].start:02d}:00 – {SLOTS[-1].end:02d}:00'
 
 # Con 3 zonas, el reparto equilibrado es ~33 % cada una. Una zona que concentra mucho más que eso
 # es un cuello de botella para los meseros.
@@ -46,14 +49,14 @@ MODERATE_SHARE = 38.0
 MIN_ACTIVITY_PCT = 3.0
 
 
-def slot_for(moment: datetime) -> str:
-    """Franja horaria (clave de SLOTS) de una fecha/hora, en la zona horaria del restaurante."""
+def slot_for(moment: datetime) -> Optional[str]:
+    """Franja horaria (clave de SLOTS) de una fecha/hora en la zona horaria del restaurante, o
+    None si a esa hora el restaurante está cerrado."""
     hour = timezone.localtime(moment).hour if timezone.is_aware(moment) else moment.hour
     for slot in SLOTS:
-        in_slot = slot.start <= hour < slot.end if slot.start < slot.end else hour >= slot.start or hour < slot.end
-        if in_slot:
+        if slot.start <= hour < slot.end:
             return slot.key
-    return SLOTS[-1].key
+    return None
 
 
 def zone_levels(transit: Dict[str, float], activity_pct: float) -> Dict[str, str]:
@@ -227,10 +230,10 @@ def waiter_tips(summary: Optional[Dict[str, Any]], routes: Dict[str, Any], slot:
 def default_slot(now: Optional[datetime] = None) -> str:
     """Franja actual si tiene datos; si no, la del análisis más reciente; si no, la actual."""
     current = slot_for(now or timezone.now())
-    if ThermalAnalysis.objects.filter(slot=current).exists():
+    if current and ThermalAnalysis.objects.filter(slot=current).exists():
         return current
     latest = ThermalAnalysis.objects.first()
-    return latest.slot if latest else current
+    return latest.slot if latest else current or SLOTS[0].key
 
 
 def build_report(slot_key: str) -> Dict[str, Any]:

@@ -50,7 +50,7 @@ Al iniciar con `ENABLE_DEMO_USERS=1` en `.env`, la consola de `iniciar.cmd` mues
 | **Saturación** | Semáforo por zonas (`A` Jardín, `B` Central, `C` Terraza) según minutos de permanencia: Normal (`≤ 2 min`), Moderada (`2.1–4 min`) y Crítica (`> 4 min`). |
 | **Indicadores** | Reporte claro de viajes realizados (directos vs. desvíos), entregas/retiros y tiempos por zona. |
 | **Visión OpenCV** | Conteo de personas desde foto o cámara en vivo (**YOLOX-S** de OpenCV Zoo con respaldo MobileNet-SSD/Haar/HOG). Actualiza automáticamente la saturación de las zonas para que Dijkstra esquive cuellos de botella. |
-| **Mapa térmico** | Analiza vídeos del salón con OpenCV (sustracción de fondo **MOG2** para el tránsito + **YOLOX** para la ocupación) y genera, por franja horaria (desayuno, almuerzo, tarde, cena), el reparto del tránsito por zona, la zona más afectada y las **rutas recomendadas** de la cocina a cada mesa evitando los pasillos críticos. Lo consulta todo el personal; los vídeos los sube el gerente. |
+| **Mapa térmico** | Analiza vídeos del salón con OpenCV (sustracción de fondo **MOG2** para el tránsito + **YOLOX** en modo preciso para las personas). Tras el análisis el vídeo se reproduce con el **mapa de calor acumulándose en tiempo real**, las personas detectadas y las mesas. Clasifica cada mesa como **ocupada, activa o disponible** y actualiza el plano y la saturación de zonas (el gerente ubica las mesas en la imagen con un clic). El informe por franja horaria (desayuno 06–11, almuerzo 11–15, tarde 15–18, cena 18–22) muestra la zona más afectada y las **rutas recomendadas** de la cocina a cada mesa. |
 | **Cloud AWS S3** | Resguardo opcional de las fotografías analizadas en un bucket S3 privado (si no hay claves AWS configuradas, opera en modo local sin bloquear la app). |
 
 ---
@@ -100,7 +100,7 @@ OptiFlow_Dining/
 Con el entorno virtual creado, ejecuta desde la raíz del proyecto:
 
 ```powershell
-# 1. Suite principal de Django (75 pruebas)
+# 1. Suite principal de Django (83 pruebas)
 .\.venv\Scripts\python.exe web\manage.py test core
 
 # 2. Microservicio de Ruteo Dijkstra (7 pruebas)

@@ -31,7 +31,7 @@ from .auth_profile import (
     register_view,
 )
 from .helpers import drf_role_required, page_context, role_for, role_required
-from .thermal import api_thermal, thermal_view
+from .thermal import api_thermal, api_thermal_apply, api_thermal_calibration, thermal_view
 from .pages import (
     analytics_view,
     dashboard,
@@ -76,6 +76,8 @@ __all__ = [
     'api_vision',
     'api_vision_live',
     'api_thermal',
+    'api_thermal_apply',
+    'api_thermal_calibration',
     'thermal_view',
     'api_latest_vision',
     'api_mark_notification_read',

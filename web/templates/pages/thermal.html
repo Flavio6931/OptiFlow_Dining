@@ -12,6 +12,73 @@
   </button>
 </div>
 
+{% if can_upload %}
+  <section class="panel-card thermal-upload" aria-labelledby="thermal-upload-title">
+    <div class="card-heading">
+      <div>
+        <h2 id="thermal-upload-title">Analizar un vídeo del salón</h2>
+        <p>Vídeo de una cámara fija (MP4, WebM, MOV, AVI o MKV, hasta 60 MB). Se analizan los primeros 3 minutos. Horario de servicio: {{ service_hours }}.</p>
+      </div>
+    </div>
+    <form id="thermal-upload-form" class="thermal-upload-form">
+      <label class="thermal-field-video">
+        <span>Vídeo</span>
+        <input type="file" name="file" accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,video/x-matroska,.mp4,.webm,.mov,.avi,.mkv,.m4v" required>
+      </label>
+      <label>
+        <span>Fecha de grabación</span>
+        <input type="date" name="fecha" value="{{ today_local }}" required>
+      </label>
+      <label>
+        <span>Franja</span>
+        <select name="franja" id="thermal-slot">
+          {% for s in slot_ranges %}
+            <option value="{{ s.key }}" data-start="{{ s.start }}" data-end="{{ s.end }}" {% if s.key == slot.key %}selected{% endif %}>{{ s.label }} ({{ s.start|stringformat:"02d" }}:00 – {{ s.end|stringformat:"02d" }}:00)</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>Hora</span>
+        <input type="time" name="hora" id="thermal-hour" value="{{ suggested_time }}" required>
+      </label>
+      <label class="thermal-check">
+        <input type="checkbox" name="aplicar" value="1" checked>
+        <span>Actualizar el plano de mesas y la saturación de zonas con este vídeo</span>
+      </label>
+      <button type="submit" class="btn btn-primary" id="thermal-submit">Analizar con OpenCV <span>→</span></button>
+    </form>
+    <p class="thermal-hour-note" id="thermal-hour-note" aria-live="polite"></p>
+    <p class="thermal-status" id="thermal-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <!-- Resultado: el vídeo enviado con el calor acumulándose mientras se reproduce -->
+  <section class="panel-card thermal-player" id="thermal-player" hidden aria-labelledby="thermal-player-title">
+    <div class="card-heading">
+      <div>
+        <h2 id="thermal-player-title">Resultado del análisis</h2>
+        <p id="thermal-player-subtitle">Reproduce el vídeo: el mapa de calor se acumula con el movimiento, como en un partido de fútbol.</p>
+      </div>
+      <a class="btn btn-outline" id="thermal-open-report" href="#">Ver informe de la franja</a>
+    </div>
+    <div class="thermal-player-stage" id="thermal-stage">
+      <video id="thermal-video" controls playsinline muted></video>
+      <canvas id="thermal-overlay" aria-hidden="true"></canvas>
+    </div>
+    <div class="thermal-player-tools">
+      <label><input type="checkbox" id="thermal-show-heat" checked> Mapa de calor</label>
+      <label><input type="checkbox" id="thermal-show-people" checked> Personas</label>
+      <label><input type="checkbox" id="thermal-show-tables" checked> Mesas</label>
+      <button type="button" class="btn btn-outline" id="thermal-calibrate">Ubicar mesas en la imagen</button>
+      <button type="button" class="btn btn-outline" id="thermal-calibrate-cancel" hidden>Cancelar</button>
+    </div>
+    <p class="thermal-hour-note" id="thermal-calibrate-hint" aria-live="polite">
+      {% if not calibrated %}Las mesas aún no están ubicadas en la imagen de la cámara: su posición es aproximada. Pulsa «Ubicar mesas en la imagen» para marcarlas con un clic.{% endif %}
+    </p>
+    <div class="thermal-result" id="thermal-result"></div>
+  </section>
+  {{ camera_tables|json_script:"thermal-camera-tables" }}
+{% endif %}
+
 <!-- Franjas horarias -->
 <nav class="thermal-slot-tabs" aria-label="Franja horaria">
   {% for item in slots %}
@@ -211,29 +278,6 @@
   </div>
 </section>
 
-{% if can_upload %}
-  <section class="panel-card thermal-upload">
-    <div class="card-heading">
-      <div>
-        <h2>Analizar un vídeo del salón</h2>
-        <p>Vídeo de una cámara fija (MP4, WebM, MOV, AVI o MKV, hasta 60 MB). Se analizan los primeros 3 minutos.</p>
-      </div>
-    </div>
-    <form id="thermal-upload-form" class="thermal-upload-form">
-      <label>
-        <span>Vídeo</span>
-        <input type="file" name="file" accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,video/x-matroska,.mp4,.webm,.mov,.avi,.mkv,.m4v" required>
-      </label>
-      <label>
-        <span>¿Cuándo se grabó?</span>
-        <input type="datetime-local" name="recorded_at" value="{{ now_local }}" required>
-        <small>Decide la franja horaria del informe.</small>
-      </label>
-      <button type="submit" class="btn btn-primary" id="thermal-submit">Analizar con OpenCV <span>→</span></button>
-    </form>
-    <p class="thermal-status" id="thermal-status" role="status" aria-live="polite"></p>
-  </section>
-{% endif %}
 
 {% if recent %}
   <section class="panel-card">

@@ -7469,3 +7469,174 @@ select,
     grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   }
 }
+
+/* Mapa térmico · formulario con franja y hora, reproductor con calor en vivo y mesas */
+.thermal-upload {
+  margin: 0 0 22px;
+}
+
+.thermal-upload-form {
+  grid-template-columns: 1.4fr 1fr 1.2fr 0.8fr;
+}
+
+.thermal-upload-form select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.thermal-upload-form .thermal-check {
+  grid-column: 1 / span 3;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.thermal-upload-form .thermal-check input {
+  width: 20px;
+  min-height: 20px;
+  accent-color: var(--orange);
+}
+
+.thermal-hour-note {
+  margin-top: 10px;
+  min-height: 18px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.thermal-hour-note[data-state='busy'] {
+  color: #ffd2bd;
+}
+
+.thermal-hour-note[data-state='ok'] {
+  color: #6ee7b7;
+}
+
+.thermal-hour-note[data-state='error'] {
+  color: #fca5a5;
+}
+
+.thermal-player {
+  margin-bottom: 22px;
+}
+
+.thermal-player-stage {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #000;
+}
+
+.thermal-player-stage video {
+  display: block;
+  width: 100%;
+  max-height: 520px;
+  object-fit: contain;
+}
+
+#thermal-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none; /* los controles del vídeo siguen respondiendo debajo */
+}
+
+.thermal-player-stage.is-calibrating #thermal-overlay {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.thermal-player-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin-top: 14px;
+  font-size: 13.5px;
+}
+
+.thermal-player-tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.thermal-player-tools input {
+  accent-color: var(--orange);
+}
+
+.thermal-result-zones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.thermal-table-states {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.thermal-table-states li {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  font-size: 13px;
+}
+
+.thermal-table-states li span:not(.thermal-state-dot),
+.thermal-table-states li small {
+  grid-column: 2;
+}
+
+.thermal-table-states small {
+  color: var(--ink-secondary);
+}
+
+.thermal-state-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+@media (max-width: 900px) {
+  .thermal-upload-form .thermal-check {
+    grid-column: 1;
+  }
+}
+
+@media print {
+  .thermal-player {
+    display: none !important;
+  }
+}
+
+.thermal-player-tools input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}

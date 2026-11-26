@@ -159,6 +159,11 @@ class ThermalAnalysis(models.Model):
     # informe; la copia de archivo va a S3 (s3_key) cuando está configurado.
     heatmap_data = models.TextField(blank=True)
     s3_key = models.CharField(max_length=300, blank=True)
+    # Personas detectadas en cada muestra del vídeo (cajas normalizadas 0-1): permiten recalcular
+    # la ocupación de cada mesa si después se corrige la posición de las mesas en la imagen.
+    people_timeline = models.JSONField(default=list)
+    table_states = models.JSONField(default=dict)  # mesa -> {state, presence, people}
+    applied_to_floor = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -166,3 +171,21 @@ class ThermalAnalysis(models.Model):
 
     def __str__(self):
         return f'{self.filename} ({self.get_slot_display()}): zona {self.hottest_zone or "-"}'
+
+
+class CameraCalibration(models.Model):
+    """Dónde aparece cada mesa en la imagen de la cámara del salón (una sola fila).
+
+    `points` = {código de mesa: [x, y]} con coordenadas normalizadas 0-1 sobre el fotograma.
+    """
+    points = models.JSONField(default=dict)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def current(cls) -> 'CameraCalibration':
+        calibration, _ = cls.objects.get_or_create(pk=1)
+        return calibration
+
+    def __str__(self):
+        return f'Calibración de cámara ({len(self.points)} mesas)'
