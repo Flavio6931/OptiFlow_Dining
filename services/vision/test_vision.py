@@ -161,7 +161,7 @@ class ThermalMapTests(unittest.TestCase):
         self.assertEqual(result['people_peak'], 0)
         # Línea de tiempo para el reproductor: una instantánea por muestra y el calor solo crece
         self.assertEqual(len(result['heat_timeline']), result['samples'])
-        self.assertEqual((len(result['heat_timeline'][0]), len(result['heat_timeline'][0][0])), (18, 32))
+        self.assertEqual((len(result['heat_timeline'][0]), len(result['heat_timeline'][0][0])), (45, 80))
         totals = [sum(map(sum, frame)) for frame in result['heat_timeline']]
         self.assertEqual(totals, sorted(totals))
         self.assertEqual(max(map(max, result['heat_timeline'][-1])), 100)
@@ -186,6 +186,52 @@ class ThermalMapTests(unittest.TestCase):
             thermal_bytes(b'no es un video', 'roto.mp4', lambda frame: [])
         with self.assertRaises(ValueError):
             thermal_bytes(self._video(seconds=1), 'corto.avi', lambda frame: [])
+
+class TableMergeTests(unittest.TestCase):
+    """Mesas detectadas en varios fotogramas: se juntan, se filtran y se ordenan."""
+
+    def test_repeated_tables_merge_and_rare_ones_are_dropped(self):
+        from services.vision.thermal import merge_tables
+
+        left = (100.0, 100.0, 80.0, 60.0, 0.4)
+        right = (400.0, 100.0, 80.0, 60.0, 0.35)
+        ghost = (300.0, 300.0, 50.0, 50.0, 0.25)  # aparece una vez y con poca confianza
+        frames = [[left, right], [right, (102.0, 98.0, 80.0, 60.0, 0.38)], [left, right, ghost], [left]]
+        tables = merge_tables(frames, 640, 360)
+        self.assertEqual(len(tables), 2)
+        self.assertLess(tables[0]['box'][0], tables[1]['box'][0])  # misma fila: de izquierda a derecha
+        self.assertEqual(tables[0]['seen_pct'], 100)
+
+    def test_box_inside_another_is_the_same_table(self):
+        from services.vision.thermal import merge_tables
+
+        whole = (100.0, 100.0, 120.0, 80.0, 0.5)
+        half = (100.0, 100.0, 60.0, 80.0, 0.45)  # el mosaico cortó la mesa
+        tables = merge_tables([[whole], [whole, half], [whole]], 640, 360)
+        self.assertEqual(len(tables), 1)
+
+    def test_tables_are_ordered_by_rows(self):
+        from services.vision.thermal import merge_tables
+
+        bottom_left = (50.0, 250.0, 80.0, 60.0, 0.6)
+        top_right = (450.0, 50.0, 80.0, 60.0, 0.6)
+        top_left = (50.0, 55.0, 80.0, 60.0, 0.6)
+        tables = merge_tables([[bottom_left, top_right, top_left]], 640, 360)
+        xs_ys = [(round(t['box'][0], 2), round(t['box'][1], 2)) for t in tables]
+        self.assertEqual(xs_ys, [(0.08, 0.15), (0.7, 0.14), (0.08, 0.69)])
+
+
+class PrivacyTests(unittest.TestCase):
+    def test_only_people_are_pixelated(self):
+        from services.vision.thermal import _pixelate
+
+        rng = np.random.default_rng(0)
+        image = rng.integers(0, 255, (120, 160, 3), dtype=np.uint8)
+        out = _pixelate(image, [(40.0, 20.0, 30.0, 60.0, 0.9)])
+        self.assertTrue(np.array_equal(out[:, 120:], image[:, 120:]))  # el salón queda nítido
+        self.assertFalse(np.array_equal(out[30:70, 45:65], image[30:70, 45:65]))  # la persona no
+        self.assertTrue(np.array_equal(image, image.copy()))  # no modifica el original
+
 
 if __name__ == '__main__':
     unittest.main()

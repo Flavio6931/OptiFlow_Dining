@@ -7549,9 +7549,27 @@ select,
   pointer-events: none; /* los controles del vídeo siguen respondiendo debajo */
 }
 
-.thermal-player-stage.is-calibrating #thermal-overlay {
-  pointer-events: auto;
-  cursor: crosshair;
+.thermal-player-stage.no-video {
+  min-height: 240px;
+}
+
+.thermal-no-video {
+  position: absolute;
+  inset: auto 16px 16px;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(10, 22, 42, 0.85);
+  color: #fff;
+  font-size: 13px;
+}
+
+.thermal-player-tools .btn {
+  margin-left: auto;
+}
+
+.thermal-player-tools .btn + .btn {
+  margin-left: 0;
 }
 
 .thermal-player-tools {

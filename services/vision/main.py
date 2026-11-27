@@ -60,6 +60,8 @@ YOLOX_ONNX = os.path.join(MODELS_DIR, 'object_detection_yolox_2022nov.onnx')
 YOLOX_INPUT = 640
 YOLOX_STRIDES = (8, 16, 32)
 PERSON_SCORE = 0.25
+COCO_PERSON = 0  # clases COCO de YOLOX
+COCO_DINING_TABLE = 60
 NMS_IOU = 0.55  # comensales sentados juntos se solapan mucho; un IoU bajo los fusionaría
 # Niveles del mosaico (lado del recorte, solape). 640 = entrada de YOLOX, para personas lejanas;
 # 1024 para personas de primer plano que quedan cortadas en los recortes pequeños. El solape debe
@@ -109,7 +111,9 @@ def _yolox_grid(input_size: int = YOLOX_INPUT) -> Tuple[np.ndarray, np.ndarray]:
     return _GRIDS[input_size]
 
 
-def _yolox_people(region: np.ndarray, input_size: int = YOLOX_INPUT) -> Tuple[np.ndarray, np.ndarray]:
+def _yolox_people(
+    region: np.ndarray, input_size: int = YOLOX_INPUT, class_id: int = COCO_PERSON, min_score: float = PERSON_SCORE
+) -> Tuple[np.ndarray, np.ndarray]:
     """Detecta personas en una región BGR. Devuelve cajas [x, y, w, h] en píxeles de la región y scores.
 
     `input_size` (múltiplo de 32) es el lado de la entrada de la red: 640 es el nativo del modelo.
@@ -126,8 +130,8 @@ def _yolox_people(region: np.ndarray, input_size: int = YOLOX_INPUT) -> Tuple[np
         YOLOX_NET.setInput(blob)
         out = YOLOX_NET.forward()[0]
 
-    person = out[:, 4] * out[:, 5]
-    keep = person >= PERSON_SCORE
+    person = out[:, 4] * out[:, 5 + class_id]  # objectness × probabilidad de la clase
+    keep = person >= min_score
     if not np.any(keep):
         return np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32)
     out = out[keep]
@@ -151,10 +155,12 @@ def _detect_yolox(
     image: np.ndarray,
     levels: Tuple[Tuple[int, int], ...] = TILE_LEVELS,
     input_size: int = YOLOX_INPUT,
+    class_id: int = COCO_PERSON,
+    min_score: float = PERSON_SCORE,
 ) -> Tuple[List[List[int]], List[float]]:
     """Foto completa (a `input_size`) + mosaico de recortes en `levels`; cajas en píxeles de `image`."""
     h, w = image.shape[:2]
-    boxes, scores = _yolox_people(image, input_size)
+    boxes, scores = _yolox_people(image, input_size, class_id, min_score)
     all_boxes, all_scores = [boxes], [scores]
 
     for size, overlap in levels:
@@ -164,7 +170,7 @@ def _detect_yolox(
             for x0 in _tile_origins(w, size, overlap):
                 tile = image[y0:y0 + size, x0:x0 + size]
                 th, tw = tile.shape[:2]
-                boxes, scores = _yolox_people(tile)
+                boxes, scores = _yolox_people(tile, YOLOX_INPUT, class_id, min_score)
                 if not len(boxes):
                     continue
                 x1, y1 = boxes[:, 0], boxes[:, 1]
@@ -520,6 +526,24 @@ def _thermal_people(frame: np.ndarray) -> List[Tuple[float, float, float, float,
     return [(x / scale, y / scale, w / scale, h / scale, score) for x, y, w, h, score in people]
 
 
+TABLE_SCORE = 0.2  # las mesas lejanas salen con poca confianza; se filtran al juntar fotogramas
+TABLE_NMS_IOU = 0.4
+
+
+def _thermal_tables(frame: np.ndarray) -> List[Tuple[float, float, float, float, float]]:
+    """Mesas de comedor (clase COCO 60) de un fotograma, en píxeles del fotograma recibido.
+
+    Igual que con las personas: fotograma ampliado a 960 px, foto completa + mosaico.
+    """
+    scale = THERMAL_DETECT_WIDTH / frame.shape[1]
+    big = cv2.resize(frame, (THERMAL_DETECT_WIDTH, round(frame.shape[0] * scale)), interpolation=cv2.INTER_CUBIC)
+    boxes, scores = _detect_yolox(big, LIVE_TILE_LEVELS, YOLOX_INPUT, COCO_DINING_TABLE, TABLE_SCORE)
+    if not boxes:
+        return []
+    keep = np.array(cv2.dnn.NMSBoxes(boxes, scores, TABLE_SCORE, TABLE_NMS_IOU)).flatten()
+    return [(*(v / scale for v in boxes[i]), scores[i]) for i in keep]
+
+
 @app.post('/thermal')
 async def thermal(file: UploadFile = File(...)) -> Dict[str, Any]:
     """Vídeo del salón: mapa térmico de tránsito y ocupación por zona (ver thermal.py)."""
@@ -527,6 +551,6 @@ async def thermal(file: UploadFile = File(...)) -> Dict[str, Any]:
     if len(raw) > THERMAL_MAX_SIZE:
         raise HTTPException(status_code=413, detail='El vídeo supera 60 MB.')
     try:
-        return await asyncio.to_thread(thermal_bytes, raw, file.filename or '', _thermal_people)
+        return await asyncio.to_thread(thermal_bytes, raw, file.filename or '', _thermal_people, _thermal_tables)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

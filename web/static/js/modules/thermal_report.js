@@ -1,4 +1,5 @@
-/* OptiFlow Dining · Mapa térmico: subida de vídeos, reproductor con calor en vivo, mesas e impresión. */
+/* OptiFlow Dining · Mapa térmico: subida de vídeos, reproductor con calor en vivo (también de vídeos
+   anteriores), mesas detectadas en el vídeo, actualización y restauración del plano, impresión. */
 (() => {
   'use strict';
 
@@ -6,13 +7,13 @@
   const { $, csrf, toast, escapeHtml } = OptiFlow;
 
   const STATE_COLORS = { disponible: '#10b981', activa: '#3b82f6', ocupada: '#ff7b3d' };
-  const HEAT_MAX_ALPHA = 0.72;
+  // Igual que la imagen del informe: sin calor no se tiñe; con calor, opacidad mínima para que se vea.
+  const HEAT_MIN = 0.04;
+  const HEAT_BASE_ALPHA = 0.25;
+  const HEAT_EXTRA_ALPHA = 0.6;
 
-  let result = null; // respuesta de /api/vision/termico/ del último vídeo enviado
-  let videoUrl = '';
-  let tables = []; // [{id, label, point:[x, y]}] — posición de cada mesa en la imagen
-  let calibrating = -1; // índice de la mesa que se está marcando, -1 = sin calibrar
-  let marked = {};
+  let result = null; // datos del análisis que se está viendo (recién enviado o del historial)
+  let videoUrl = ''; // URL de objeto del vídeo recién enviado (se libera al cambiar de vídeo)
   let drawFrame = 0;
   let heatCanvas = null;
 
@@ -31,7 +32,7 @@
       credentials: 'same-origin',
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+    if (!r.ok) throw new Error(data.error || data.detail || `Error ${r.status}`);
     return data;
   }
 
@@ -121,10 +122,10 @@
       img.data[k] = red;
       img.data[k + 1] = green;
       img.data[k + 2] = blue;
-      img.data[k + 3] = Math.round(255 * HEAT_MAX_ALPHA * Math.pow(value, 0.6));
+      img.data[k + 3] = value >= HEAT_MIN ? Math.round(255 * (HEAT_BASE_ALPHA + HEAT_EXTRA_ALPHA * Math.pow(value, 0.7))) : 0;
     }));
     hctx.putImageData(img, 0, 0);
-    ctx.imageSmoothingEnabled = true; // la rejilla pequeña se amplía suavizada
+    ctx.imageSmoothingEnabled = true; // la rejilla se amplía suavizada
     ctx.drawImage(heatCanvas, rect.x, rect.y, rect.w, rect.h);
   }
 
@@ -143,30 +144,30 @@
     });
   }
 
+  /** Mesas detectadas en el vídeo: un recuadro del color de su estado con su nombre. */
   function drawTables(ctx, rect) {
-    const states = Object.fromEntries((result?.tables || []).map((t) => [t.table, t.state]));
+    const rows = Object.fromEntries((result?.tables || []).map((t) => [t.table, t]));
     ctx.font = '600 11px Inter, system-ui, sans-serif';
-    tables.forEach((t, i) => {
-      const point = marked[t.id] || t.point;
-      const x = rect.x + point[0] * rect.w;
-      const y = rect.y + point[1] * rect.h;
-      const color = calibrating === i ? '#ffffff' : STATE_COLORS[states[t.id]] || '#94a3b8';
-      ctx.beginPath();
-      ctx.arc(x, y, 9, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.globalAlpha = calibrating >= 0 && !marked[t.id] && calibrating !== i ? 0.35 : 0.9;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#0a162a';
+    (result?.regions || []).forEach(({ table, label: name, box }) => {
+      const [x, y, w, h] = box;
+      const left = rect.x + x * rect.w;
+      const top = rect.y + y * rect.h;
+      const color = STATE_COLORS[rows[table]?.state] || '#94a3b8';
       ctx.lineWidth = 2;
-      ctx.stroke();
-      const label = t.label.replace('Mesa ', 'M');
-      ctx.fillStyle = 'rgba(10, 22, 42, 0.85)';
-      const w = ctx.measureText(label).width + 8;
-      ctx.fillRect(x + 11, y - 9, w, 18);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(label, x + 15, y + 4);
+      ctx.strokeStyle = color;
+      ctx.strokeRect(left, top, w * rect.w, h * rect.h);
+      const label = (rows[table]?.label || name || table).replace('Mesa ', 'M');
+      const labelW = ctx.measureText(label).width + 10;
+      const labelTop = Math.max(rect.y, top - 18);
+      ctx.fillStyle = color;
+      ctx.fillRect(left, labelTop, labelW, 18);
+      ctx.fillStyle = '#0a162a';
+      ctx.fillText(label, left + 5, labelTop + 13);
     });
+  }
+
+  function hasVideo() {
+    return Boolean(videoUrl || result?.video_url);
   }
 
   function draw() {
@@ -184,10 +185,11 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const rect = contentRect(video);
-    const t = video.currentTime || 0;
+    // Sin vídeo guardado se muestra el resultado final (todo el calor acumulado).
+    const t = hasVideo() ? video.currentTime || 0 : Number.MAX_SAFE_INTEGER;
     if ($('#thermal-show-heat')?.checked) drawHeat(ctx, rect, t);
-    if ($('#thermal-show-people')?.checked && calibrating < 0) drawPeople(ctx, rect, t);
-    if ($('#thermal-show-tables')?.checked || calibrating >= 0) drawTables(ctx, rect);
+    if ($('#thermal-show-people')?.checked) drawPeople(ctx, rect, t);
+    if ($('#thermal-show-tables')?.checked) drawTables(ctx, rect);
   }
 
   function loop() {
@@ -197,6 +199,15 @@
   }
 
   // --- Resultado y mesas ------------------------------------------------------------------
+  function tablesNote() {
+    if (!result.tables_from_video) {
+      return `El vídeo no muestra mesas reconocibles: se usan las ${result.tables_count} mesas del plano en una posición aproximada.`;
+    }
+    const plan = result.plan_tables_count;
+    const diff = plan === result.tables_count ? ', las mismas que tiene el plano' : ` (el plano tiene ${plan})`;
+    return `Se identificaron ${result.tables_count} mesas en el vídeo${diff}.`;
+  }
+
   function renderResult() {
     const box = $('#thermal-result');
     if (!box || !result) return;
@@ -210,27 +221,97 @@
         <span>${escapeHtml(t.state_label)}${t.people ? ` · ${t.people} persona${t.people === 1 ? '' : 's'}` : ''}</span>
         <small>${t.presence_pct} % del vídeo${t.changed ? ' · actualizada en el plano' : ''}</small>
       </li>`).join('');
+    const elapsed = result.elapsed_s ? ` analizados en ${result.elapsed_s} s` : '';
     box.innerHTML = `
       <div class="thermal-result-zones"><span>Tránsito:</span> ${zones}</div>
-      <p class="thermal-note">${result.people_avg} personas de media (pico ${result.people_peak}) · ${result.duration_s} s de vídeo analizados en ${result.elapsed_s} s.
-      ${result.applied ? 'El plano de mesas y la saturación de zonas ya se actualizaron.' : 'El plano de mesas no se modificó (opción desactivada).'}</p>
+      <p class="thermal-note">Grabado el ${escapeHtml(result.recorded_at)} · ${result.people_avg} personas de media (pico ${result.people_peak}) · ${result.duration_s} s de vídeo${elapsed}.
+      ${result.applied ? 'El plano de mesas y la saturación de zonas se actualizaron con este vídeo.' : 'Este vídeo no ha modificado el plano de mesas.'}</p>
       <ul class="thermal-table-states">${rows}</ul>`;
+    setText('#thermal-tables-note', tablesNote());
+
+    const apply = $('#thermal-apply');
+    if (apply) {
+      // Sin personas detectadas (análisis antiguos) no hay estado de mesas que aplicar.
+      apply.hidden = !(result.people_timeline || []).length;
+      apply.textContent = result.tables_from_video
+        ? `Actualizar el plano con estas ${result.tables_count} mesas`
+        : 'Aplicar el estado de las mesas al plano';
+    }
+    const restore = $('#thermal-restore');
+    if (restore) restore.hidden = !result.can_restore;
   }
 
-  function showPlayer(file) {
+  /** Muestra un análisis en el reproductor. `file` es el vídeo recién enviado (se ve sin descargarlo). */
+  function showPlayer(data, file = null) {
     const player = $('#thermal-player');
     const video = $('#thermal-video');
     if (!player || !video) return;
+    result = data;
+    cancelAnimationFrame(drawFrame);
     if (videoUrl) URL.revokeObjectURL(videoUrl);
-    videoUrl = URL.createObjectURL(file); // el vídeo se queda en el navegador: no se sube a ningún sitio más
-    video.src = videoUrl;
+    videoUrl = file ? URL.createObjectURL(file) : '';
+    const src = videoUrl || data.video_url;
+    $('#thermal-stage').classList.toggle('no-video', !src);
+    $('#thermal-no-video').hidden = Boolean(src);
+    video.controls = Boolean(src);
+    video.style.aspectRatio = src ? '' : String(data.frame_aspect || 16 / 9);
+    if (src) video.src = src;
+    else video.removeAttribute('src');
+    video.load();
     player.hidden = false;
-    $('#thermal-open-report').href = `?franja=${encodeURIComponent(result.slot)}`;
+    $('#thermal-open-report').href = `?franja=${encodeURIComponent(data.slot)}`;
     $('#thermal-player-subtitle').textContent =
-      `${file.name} · ${result.slot_label} · Zona ${result.hottest_zone} la más transitada. Reproduce el vídeo: el calor se acumula con el movimiento.`;
+      `${data.filename} · ${data.slot_label} · Zona ${data.hottest_zone} la más transitada.` +
+      (src ? ' Reproduce el vídeo: el calor se acumula con el movimiento.' : '');
     renderResult();
     player.scrollIntoView({ behavior: 'smooth', block: 'start' });
     video.addEventListener('loadeddata', draw, { once: true });
+    requestAnimationFrame(draw);
+  }
+
+  async function openAnalysis(id, button) {
+    if (button) button.disabled = true;
+    try {
+      const r = await fetch(`/api/vision/termico/${encodeURIComponent(id)}/`, { credentials: 'same-origin' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || data.detail || `Error ${r.status}`);
+      showPlayer(data);
+    } catch (err) {
+      toast?.(err.message || 'No se pudo abrir el análisis.', 'error');
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function applyToFloor() {
+    const button = $('#thermal-apply');
+    button.disabled = true;
+    try {
+      const data = await postJSON(`/api/vision/termico/${result.id}/aplicar/`);
+      result = { ...result, ...data };
+      renderResult();
+      draw();
+      toast?.(`Plano actualizado: ${data.tables_count} mesas.`, 'success');
+    } catch (err) {
+      setText('#thermal-tables-note', err.message || 'No se pudo actualizar el plano.', 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function restoreFloor() {
+    const button = $('#thermal-restore');
+    button.disabled = true;
+    try {
+      const data = await postJSON(`/api/vision/termico/${result.id}/restaurar-plano/`);
+      result = { ...result, plan_tables_count: data.tables_count };
+      setText('#thermal-tables-note', `Plano restaurado: vuelve a tener ${data.tables_count} mesas.`, 'ok');
+      toast?.('Plano anterior restaurado.', 'success');
+    } catch (err) {
+      setText('#thermal-tables-note', err.message || 'No se pudo restaurar el plano.', 'error');
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function uploadVideo(event) {
@@ -252,11 +333,10 @@
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
-      result = data;
       const where = data.aws_saved ? ' · mapa archivado en AWS S3' : '';
-      setText('#thermal-status', `Listo: ${data.slot_label.toLowerCase()}, Zona ${data.hottest_zone} la más transitada${where}. ${data.slot_note}`, data.slot_note ? 'busy' : 'ok');
+      setText('#thermal-status', `Listo: ${data.slot_label.toLowerCase()}, Zona ${data.hottest_zone} la más transitada${where}. ${data.slot_note || ''}`, data.slot_note ? 'busy' : 'ok');
       toast?.('Mapa térmico generado.', 'success');
-      showPlayer(file);
+      showPlayer(data, file);
     } catch (err) {
       setText('#thermal-status', err.message || 'No se pudo analizar el vídeo.', 'error');
     } finally {
@@ -264,85 +344,30 @@
     }
   }
 
-  // --- Ubicar las mesas en la imagen con un clic cada una -----------------------------------
-  function calibrationHint() {
-    const t = tables[calibrating];
-    setText('#thermal-calibrate-hint', `Haz clic en la imagen donde está ${t.label} (${calibrating + 1} de ${tables.length}).`, 'busy');
-  }
-
-  function startCalibration() {
-    if (!tables.length) return;
-    $('#thermal-video')?.pause();
-    marked = {};
-    calibrating = 0;
-    $('#thermal-stage').classList.add('is-calibrating');
-    $('#thermal-calibrate-cancel').hidden = false;
-    $('#thermal-calibrate').disabled = true;
-    calibrationHint();
-    draw();
-  }
-
-  function stopCalibration(message = '', state = '') {
-    calibrating = -1;
-    $('#thermal-stage').classList.remove('is-calibrating');
-    $('#thermal-calibrate-cancel').hidden = true;
-    $('#thermal-calibrate').disabled = false;
-    setText('#thermal-calibrate-hint', message, state);
-    draw();
-  }
-
-  async function onStageClick(event) {
-    if (calibrating < 0) return;
-    const video = $('#thermal-video');
-    const bounds = video.getBoundingClientRect();
-    const rect = contentRect(video);
-    const x = (event.clientX - bounds.left - rect.x) / rect.w;
-    const y = (event.clientY - bounds.top - rect.y) / rect.h;
-    if (x < 0 || x > 1 || y < 0 || y > 1) return; // clic en la franja negra, fuera de la imagen
-    marked[tables[calibrating].id] = [Number(x.toFixed(4)), Number(y.toFixed(4))];
-    calibrating += 1;
-    if (calibrating < tables.length) {
-      calibrationHint();
-      draw();
-      return;
-    }
-    try {
-      await postJSON('/api/vision/termico/mesas/', { points: marked });
-      tables = tables.map((t) => ({ ...t, point: marked[t.id] || t.point }));
-      const applied = await postJSON(`/api/vision/termico/${result.id}/aplicar/`);
-      result = { ...result, tables: applied.tables, applied: true };
-      renderResult();
-      stopCalibration('Mesas ubicadas: se recalculó la ocupación con su posición real y se actualizó el plano.', 'ok');
-    } catch (err) {
-      stopCalibration(err.message || 'No se pudo guardar la posición de las mesas.', 'error');
-    }
-  }
-
   function initThermalReport() {
     $('#thermal-print')?.addEventListener('click', () => window.print());
     const form = $('#thermal-upload-form');
-    if (!form) return;
-    try {
-      tables = JSON.parse($('#thermal-camera-tables')?.textContent || '[]');
-    } catch (_) {
-      tables = [];
+    if (form) {
+      form.addEventListener('submit', uploadVideo);
+      $('#thermal-slot')?.addEventListener('change', onSlotChange);
+      $('#thermal-hour')?.addEventListener('change', onHourChange);
+      onSlotChange();
     }
-    form.addEventListener('submit', uploadVideo);
-    $('#thermal-slot')?.addEventListener('change', onSlotChange);
-    $('#thermal-hour')?.addEventListener('change', onHourChange);
-    onSlotChange();
 
     const video = $('#thermal-video');
-    video?.addEventListener('play', () => {
+    if (!video) return;
+    video.addEventListener('play', () => {
       cancelAnimationFrame(drawFrame);
       drawFrame = requestAnimationFrame(loop);
     });
-    ['pause', 'seeked', 'timeupdate'].forEach((ev) => video?.addEventListener(ev, () => video.paused && draw()));
+    ['pause', 'seeked', 'timeupdate'].forEach((ev) => video.addEventListener(ev, () => video.paused && draw()));
     window.addEventListener('resize', draw);
     ['#thermal-show-heat', '#thermal-show-people', '#thermal-show-tables'].forEach((id) => $(id)?.addEventListener('change', draw));
-    $('#thermal-calibrate')?.addEventListener('click', startCalibration);
-    $('#thermal-calibrate-cancel')?.addEventListener('click', () => stopCalibration('Ubicación de mesas cancelada: no se guardó nada.'));
-    $('#thermal-overlay')?.addEventListener('click', onStageClick);
+    $('#thermal-apply')?.addEventListener('click', applyToFloor);
+    $('#thermal-restore')?.addEventListener('click', restoreFloor);
+    document.querySelectorAll('[data-thermal-open]').forEach((button) => {
+      button.addEventListener('click', () => openAnalysis(button.dataset.thermalOpen, button));
+    });
   }
 
   Object.assign(OptiFlow, { initThermalReport });

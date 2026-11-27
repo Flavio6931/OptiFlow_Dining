@@ -187,10 +187,10 @@ def analyze_thermal_video(name: str, raw: bytes, mime: str) -> Tuple[int, Dict[s
             root = Path(__file__).resolve().parents[2]
             if str(root) not in sys.path:
                 sys.path.insert(0, str(root))
-            from services.vision.main import _thermal_people, thermal_bytes
+            from services.vision.main import _thermal_people, _thermal_tables, thermal_bytes
 
             try:
-                return 200, thermal_bytes(raw, name, _thermal_people)
+                return 200, thermal_bytes(raw, name, _thermal_people, _thermal_tables)
             except ValueError as ve:
                 return 400, {'detail': str(ve)}
         except (ImportError, ModuleNotFoundError, AttributeError) as local_err:
@@ -344,8 +344,17 @@ def save_latest_vision_image(annotated_data_url: str) -> bool:
     return True
 
 
-def optional_upload_s3(raw: bytes, name: str, mime: str) -> Dict[str, str]:
-    """Sube la imagen a Amazon S3 si hay un bucket configurado; si no, o si falla, la guarda en local.
+IMAGE_SUFFIXES = ('.jpg', '.jpeg', '.png', '.webp')
+VIDEO_SUFFIXES = ('.mp4', '.webm', '.mov', '.avi', '.mkv', '.m4v')
+
+
+def optional_upload_s3(
+    raw: bytes, name: str, mime: str, folder: str = 'analisis', suffixes: Tuple[str, ...] = IMAGE_SUFFIXES
+) -> Dict[str, str]:
+    """Sube el archivo a Amazon S3 si hay un bucket configurado; si no, o si falla, lo guarda en local.
+
+    `folder` es la carpeta dentro de optiflow/ (fotos: 'analisis', vídeos térmicos: 'videos') y
+    `suffixes` las extensiones admitidas (la primera se usa si el nombre trae otra).
 
     Las credenciales se resuelven con la cadena estándar de boto3: variables de entorno,
     ~/.aws/credentials o el rol IAM de la instancia EC2.
@@ -360,10 +369,10 @@ def optional_upload_s3(raw: bytes, name: str, mime: str) -> Dict[str, str]:
     from botocore.exceptions import BotoCoreError, ClientError
 
     suffix = Path(name).suffix.lower()
-    if suffix not in ('.jpg', '.jpeg', '.png', '.webp'):
-        suffix = '.jpg'
+    if suffix not in suffixes:
+        suffix = suffixes[0]
 
-    key = f'optiflow/analisis/{uuid4().hex}{suffix}'
+    key = f'optiflow/{folder}/{uuid4().hex}{suffix}'
     bucket = _bucket_name()
     error = ''
 

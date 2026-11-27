@@ -155,7 +155,7 @@ class ThermalAnalysis(models.Model):
     zone_occupancy = models.JSONField(default=dict)
     hottest_zone = models.CharField(max_length=1, blank=True)
     heat_grid = models.JSONField(default=list)
-    # Imagen difuminada del mapa térmico (sin personas reconocibles), para mostrarla siempre en el
+    # Imagen del mapa térmico con las personas pixeladas (nadie reconocible), para mostrarla siempre en el
     # informe; la copia de archivo va a S3 (s3_key) cuando está configurado.
     heatmap_data = models.TextField(blank=True)
     s3_key = models.CharField(max_length=300, blank=True)
@@ -164,6 +164,16 @@ class ThermalAnalysis(models.Model):
     people_timeline = models.JSONField(default=list)
     table_states = models.JSONField(default=dict)  # mesa -> {state, presence, people}
     applied_to_floor = models.BooleanField(default=False)
+    # Para volver a ver el análisis: el vídeo (S3 o copia local), el calor acumulado en cada muestra
+    # y las mesas que se vieron en el vídeo (cajas normalizadas 0-1).
+    video_key = models.CharField(max_length=300, blank=True)
+    heat_timeline = models.JSONField(default=list)
+    timeline_step_s = models.FloatField(default=0.5)
+    frame_aspect = models.FloatField(default=16 / 9)
+    video_tables = models.JSONField(default=list)
+    # Plano y estado de cada mesa tal como estaban antes de aplicar este vídeo, para poder restaurarlos.
+    layout_before = models.JSONField(null=True, blank=True)
+    table_states_before = models.JSONField(null=True, blank=True)  # mesa -> estado
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -171,21 +181,3 @@ class ThermalAnalysis(models.Model):
 
     def __str__(self):
         return f'{self.filename} ({self.get_slot_display()}): zona {self.hottest_zone or "-"}'
-
-
-class CameraCalibration(models.Model):
-    """Dónde aparece cada mesa en la imagen de la cámara del salón (una sola fila).
-
-    `points` = {código de mesa: [x, y]} con coordenadas normalizadas 0-1 sobre el fotograma.
-    """
-    points = models.JSONField(default=dict)
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    @classmethod
-    def current(cls) -> 'CameraCalibration':
-        calibration, _ = cls.objects.get_or_create(pk=1)
-        return calibration
-
-    def __str__(self):
-        return f'Calibración de cámara ({len(self.points)} mesas)'

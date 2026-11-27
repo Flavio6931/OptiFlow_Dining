@@ -50,34 +50,35 @@
     <p class="thermal-hour-note" id="thermal-hour-note" aria-live="polite"></p>
     <p class="thermal-status" id="thermal-status" role="status" aria-live="polite"></p>
   </section>
-
-  <!-- Resultado: el vídeo enviado con el calor acumulándose mientras se reproduce -->
-  <section class="panel-card thermal-player" id="thermal-player" hidden aria-labelledby="thermal-player-title">
-    <div class="card-heading">
-      <div>
-        <h2 id="thermal-player-title">Resultado del análisis</h2>
-        <p id="thermal-player-subtitle">Reproduce el vídeo: el mapa de calor se acumula con el movimiento, como en un partido de fútbol.</p>
-      </div>
-      <a class="btn btn-outline" id="thermal-open-report" href="#">Ver informe de la franja</a>
-    </div>
-    <div class="thermal-player-stage" id="thermal-stage">
-      <video id="thermal-video" controls playsinline muted></video>
-      <canvas id="thermal-overlay" aria-hidden="true"></canvas>
-    </div>
-    <div class="thermal-player-tools">
-      <label><input type="checkbox" id="thermal-show-heat" checked> Mapa de calor</label>
-      <label><input type="checkbox" id="thermal-show-people" checked> Personas</label>
-      <label><input type="checkbox" id="thermal-show-tables" checked> Mesas</label>
-      <button type="button" class="btn btn-outline" id="thermal-calibrate">Ubicar mesas en la imagen</button>
-      <button type="button" class="btn btn-outline" id="thermal-calibrate-cancel" hidden>Cancelar</button>
-    </div>
-    <p class="thermal-hour-note" id="thermal-calibrate-hint" aria-live="polite">
-      {% if not calibrated %}Las mesas aún no están ubicadas en la imagen de la cámara: su posición es aproximada. Pulsa «Ubicar mesas en la imagen» para marcarlas con un clic.{% endif %}
-    </p>
-    <div class="thermal-result" id="thermal-result"></div>
-  </section>
-  {{ camera_tables|json_script:"thermal-camera-tables" }}
 {% endif %}
+
+<!-- Reproductor: el vídeo con el calor acumulándose; sirve para el vídeo recién analizado y para volver a ver los anteriores -->
+<section class="panel-card thermal-player" id="thermal-player" hidden aria-labelledby="thermal-player-title"
+         data-can-edit="{{ can_upload|yesno:'1,0' }}">
+  <div class="card-heading">
+    <div>
+      <h2 id="thermal-player-title">Resultado del análisis</h2>
+      <p id="thermal-player-subtitle">Reproduce el vídeo: el mapa de calor se acumula con el movimiento, como en un partido de fútbol.</p>
+    </div>
+    <a class="btn btn-outline" id="thermal-open-report" href="#">Ver informe de la franja</a>
+  </div>
+  <div class="thermal-player-stage" id="thermal-stage">
+    <video id="thermal-video" controls playsinline muted preload="metadata"></video>
+    <canvas id="thermal-overlay" aria-hidden="true"></canvas>
+    <p class="thermal-no-video" id="thermal-no-video" hidden>Este análisis es anterior al guardado de vídeos: solo se puede ver su resultado.</p>
+  </div>
+  <div class="thermal-player-tools">
+    <label><input type="checkbox" id="thermal-show-heat" checked> Mapa de calor</label>
+    <label><input type="checkbox" id="thermal-show-people" checked> Personas</label>
+    <label><input type="checkbox" id="thermal-show-tables" checked> Mesas</label>
+    {% if can_upload %}
+      <button type="button" class="btn btn-outline" id="thermal-apply" hidden>Actualizar el plano con estas mesas</button>
+      <button type="button" class="btn btn-outline" id="thermal-restore" hidden>Restaurar el plano anterior</button>
+    {% endif %}
+  </div>
+  <p class="thermal-hour-note" id="thermal-tables-note" aria-live="polite"></p>
+  <div class="thermal-result" id="thermal-result"></div>
+</section>
 
 <!-- Franjas horarias -->
 <nav class="thermal-slot-tabs" aria-label="Franja horaria">
@@ -155,7 +156,7 @@
       <div class="thermal-scale" aria-hidden="true">
         <span>Poco tránsito</span><i></i><span>Mucho tránsito</span>
       </div>
-      <p class="thermal-note">El salón aparece difuminado: el informe no guarda imágenes en las que se reconozca a nadie.</p>
+      <p class="thermal-note">Las personas aparecen pixeladas: el informe no guarda imágenes en las que se reconozca a nadie.</p>
     </section>
 
     <section class="panel-card">
@@ -284,12 +285,12 @@
     <div class="card-heading">
       <div>
         <h2>Últimos vídeos analizados</h2>
-        <p>Cada vídeo cuenta en la franja de su hora de grabación</p>
+        <p>Cada vídeo cuenta en la franja de su hora de grabación. Pulsa «Ver vídeo» para volver a verlo con su mapa de calor.</p>
       </div>
     </div>
     <div class="table-wrap">
       <table class="simple-table">
-        <thead><tr><th>Grabado</th><th>Franja</th><th>Vídeo</th><th>Zona más transitada</th><th>Duración</th></tr></thead>
+        <thead><tr><th>Grabado</th><th>Franja</th><th>Vídeo</th><th>Zona más transitada</th><th>Mesas</th><th>Duración</th><th>Volver a ver</th></tr></thead>
         <tbody>
           {% for a in recent %}
             <tr>
@@ -297,7 +298,13 @@
               <td>{{ a.get_slot_display }}</td>
               <td>{{ a.filename|truncatechars:40 }}</td>
               <td>Zona {{ a.hottest_zone|default:"—" }}</td>
+              <td>{% if a.video_tables %}{{ a.video_tables|length }} en el vídeo{% else %}—{% endif %}</td>
               <td>{{ a.duration_s|floatformat:0 }} s</td>
+              <td>
+                <button type="button" class="btn btn-outline btn-small" data-thermal-open="{{ a.pk }}">
+                  {% if a.video_key %}Ver vídeo{% else %}Ver resultado{% endif %}
+                </button>
+              </td>
             </tr>
           {% endfor %}
         </tbody>

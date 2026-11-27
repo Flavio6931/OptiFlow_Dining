@@ -1,15 +1,19 @@
-"""Mapa térmico: franjas horarias, niveles por zona, subida de vídeos e informe para meseros."""
+"""Mapa térmico: franjas horarias, niveles por zona, subida de vídeos, mesas del vídeo e informe."""
+import shutil
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from ..models import CameraCalibration, TableState, ThermalAnalysis, Zone
+from .. import layout as layout_module
+from ..models import TableState, ThermalAnalysis, Zone
 from ..services import ServiceUnavailable
-from ..table_occupancy import classify_tables
+from ..table_occupancy import classify_tables, layout_from_video, regions_from_video
 from ..thermal import CRITICAL_SHARE, MIN_ACTIVITY_PCT, slot_for, summarize, waiter_tips, zone_levels, SLOTS_BY_KEY
 from .base import NO_STORAGE, OperationalTestCase
 
@@ -34,6 +38,26 @@ THERMAL_RESULT = {
         {'t': 0.5, 'people': [[0.28, 0.1, 0.04, 0.2]]},
     ],
 }
+
+
+VIDEO_TABLES = [
+    {'box': [0.25 + 0.14 * (i % 5), 0.2 + 0.4 * (i // 5), 0.1, 0.1], 'score': 0.6, 'seen_pct': 80}
+    for i in range(10)
+]
+
+
+class TempLayoutMixin:
+    """Las pruebas que cambian el plano trabajan sobre una copia: config/salon.json no se toca."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        copy = tmp / 'salon.json'
+        shutil.copyfile(layout_module.LAYOUT_PATH, copy)
+        patcher = patch.object(layout_module, 'LAYOUT_PATH', copy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 def _route(path, congested=()):
@@ -89,8 +113,12 @@ class ThermalReportTests(OperationalTestCase):
         self.assertEqual(analysis.hottest_zone, 'B')
         self.assertEqual(analysis.s3_key, 'optiflow/analisis/x.jpg')
         self.assertEqual(mocked_thermal.call_args.args[0], 'salon.mp4')
-        mocked_s3.assert_called_once()
-        self.assertEqual(mocked_s3.call_args.args[2], 'image/jpeg')
+        # Dos subidas: la imagen del mapa y el vídeo (para volver a verlo)
+        self.assertEqual(mocked_s3.call_count, 2)
+        heatmap_call, video_call = mocked_s3.call_args_list
+        self.assertEqual(heatmap_call.args[2], 'image/jpeg')
+        self.assertEqual(video_call.args[1:4], ('salon.mp4', 'video/mp4', 'analisis/videos'))
+        self.assertEqual(analysis.video_key, 'optiflow/analisis/x.jpg')  # el simulacro devuelve la misma clave
 
     def test_waiter_cannot_upload_videos(self):
         self.assertEqual(self._upload(self.waiter).status_code, 403)
@@ -175,7 +203,7 @@ class ThermalReportTests(OperationalTestCase):
         self.assertEqual(_corridor(['0,2', '0,3', '0,4', '1,4', '2,4', '2,3'], layout), 'pasillo inferior')
 
 
-class SlotAndTableUploadTests(OperationalTestCase):
+class SlotAndTableUploadTests(TempLayoutMixin, OperationalTestCase):
     """Franja según la hora, horario de servicio y actualización del plano de mesas."""
 
     def _post(self, **data):
@@ -224,41 +252,164 @@ class SlotAndTableUploadTests(OperationalTestCase):
         self.assertEqual(TableState.objects.get(code='mesa01').state, 'disponible')
         self.assertEqual(ThermalAnalysis.objects.get().table_states['mesa01']['state'], 'ocupada')
 
-    def test_calibration_validates_and_merges_points(self):
-        self.client.force_login(self.manager)
-        url = reverse('api_thermal_calibration')
-        bad_table = self.client.post(url, {'points': {'mesa99': [0.5, 0.5]}}, content_type='application/json')
-        self.assertEqual(bad_table.status_code, 400)
-        outside = self.client.post(url, {'points': {'mesa01': [1.5, 0.5]}}, content_type='application/json')
-        self.assertEqual(outside.status_code, 400)
-        ok = self.client.post(url, {'points': {'mesa01': [0.7, 0.8]}}, content_type='application/json')
-        self.assertEqual(ok.status_code, 200)
-        self.assertEqual(CameraCalibration.current().points, {'mesa01': [0.7, 0.8]})
-        self.client.force_login(self.waiter)
-        denied = self.client.post(url, {'points': {'mesa01': [0.1, 0.1]}}, content_type='application/json')
-        self.assertEqual(denied.status_code, 403)
+    @patch('core.views.optional_upload_s3', return_value=NO_STORAGE)
+    @patch('core.views.analyze_thermal_video', return_value=(200, {**THERMAL_RESULT, 'tables': VIDEO_TABLES}))
+    def test_tables_come_from_the_video_and_rebuild_the_floor_plan(self, _thermal, _s3):
+        plan_before = layout_module.get_layout()
+        self.assertEqual(len(plan_before['tables']), 8)
+        response = self._post(fecha='2026-11-26', hora='13:00', aplicar='1')
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        # El plano tenía 8 mesas y el vídeo muestra 10: ahora hay 10
+        self.assertTrue(data['tables_from_video'])
+        self.assertEqual(data['tables_count'], 10)
+        self.assertEqual(len(data['regions']), 10)
+        plan = layout_module.get_layout()
+        self.assertEqual([t['id'] for t in plan['tables']], [f'mesa{i:02d}' for i in range(1, 11)])
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'ocupada')
+        self.assertEqual(TableState.objects.get(code='mesa10').state, 'disponible')
+        self.assertEqual(TableState.objects.count(), 10)
+        analysis = ThermalAnalysis.objects.get()
+        self.assertEqual(len(analysis.layout_before['tables']), 8)
+        self.assertTrue(data['can_restore'])
 
-    def test_apply_recomputes_tables_with_new_calibration(self):
-        analysis = ThermalAnalysis.objects.create(
+        restored = self.client.post(reverse('api_thermal_restore', args=[analysis.pk]))
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(restored.json()['tables_count'], 8)
+        self.assertEqual(layout_module.get_layout(), plan_before)
+        # Las mesas 09 y 10 desaparecen y las demás recuperan su estado anterior
+        self.assertEqual(TableState.objects.count(), 8)
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'disponible')
+
+    def test_restore_without_previous_plan_is_rejected(self):
+        analysis = self._saved_analysis()
+        self.client.force_login(self.manager)
+        response = self.client.post(reverse('api_thermal_restore', args=[analysis.pk]))
+        self.assertEqual(response.status_code, 400)
+
+    def _saved_analysis(self, **extra):
+        return ThermalAnalysis.objects.create(
             user=self.manager, filename='v.mp4', slot='almuerzo', duration_s=10, activity_pct=30,
             recorded_at=datetime(2026, 11, 26, 13, 0, tzinfo=LOCAL), zone_transit={'A': 30, 'B': 35, 'C': 35},
-            people_timeline=THERMAL_RESULT['people_timeline'],
+            people_timeline=THERMAL_RESULT['people_timeline'], heat_timeline=THERMAL_RESULT['heat_timeline'],
+            **extra,
         )
-        # La Mesa 05 se ubica justo donde están las personas: ella queda ocupada y la 01, libre
-        CameraCalibration.objects.create(pk=1, points={'mesa05': [0.3, 0.3], 'mesa01': [0.9, 0.9]})
+
+    def test_old_analysis_without_timeline_shows_its_final_map(self):
+        analysis = ThermalAnalysis.objects.create(
+            user=self.manager, filename='v.mp4', slot='tarde', heat_grid=[[0.0, 0.5], [1.0, 0.25]],
+            recorded_at=datetime(2026, 11, 26, 16, 0, tzinfo=LOCAL),
+        )
+        self.client.force_login(self.waiter)
+        data = self.client.get(reverse('api_thermal_detail', args=[analysis.pk])).json()
+        self.assertEqual(data['heat_timeline'], [[[0, 50], [100, 25]]])
+        self.assertEqual(data['video_url'], '')
+        self.assertFalse(data['tables_from_video'])
+        self.assertEqual(data['tables_count'], 8)  # las del plano, en posición aproximada
+
+    def test_apply_later_uses_the_tables_of_that_video(self):
+        analysis = self._saved_analysis(video_tables=VIDEO_TABLES)
         self.client.force_login(self.manager)
         response = self.client.post(reverse('api_thermal_apply', args=[analysis.pk]))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(TableState.objects.get(code='mesa05').state, 'ocupada')
-        self.assertEqual(TableState.objects.get(code='mesa01').state, 'disponible')
+        self.assertEqual(len(layout_module.get_layout()['tables']), 10)
+        self.assertEqual(TableState.objects.get(code='mesa01').state, 'ocupada')
         analysis.refresh_from_db()
         self.assertTrue(analysis.applied_to_floor)
+        self.assertEqual(len(analysis.layout_before['tables']), 8)
+
+    def test_apply_rejects_more_tables_than_the_plan_allows(self):
+        too_many = [{'box': [0.01 * i, 0.1, 0.01, 0.01], 'score': 0.9, 'seen_pct': 100} for i in range(70)]
+        analysis = self._saved_analysis(video_tables=too_many)
+        self.client.force_login(self.manager)
+        response = self.client.post(reverse('api_thermal_apply', args=[analysis.pk]))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(layout_module.get_layout()['tables']), 8)
+
+    def test_waiter_can_replay_but_not_change_the_plan(self):
+        analysis = self._saved_analysis(video_tables=VIDEO_TABLES, video_key='local:optiflow/videos/x.mp4')
+        self.client.force_login(self.waiter)
+        detail = self.client.get(reverse('api_thermal_detail', args=[analysis.pk]))
+        self.assertEqual(detail.status_code, 200)
+        data = detail.json()
+        self.assertEqual(data['video_url'], reverse('thermal_video', args=[analysis.pk]))
+        self.assertEqual(data['heat_timeline'], THERMAL_RESULT['heat_timeline'])
+        self.assertEqual(data['regions'][0], {'table': 'mesa01', 'label': 'Mesa 01', 'box': VIDEO_TABLES[0]['box']})
+        self.assertEqual(self.client.post(reverse('api_thermal_apply', args=[analysis.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('api_thermal_restore', args=[analysis.pk])).status_code, 403)
+
+
+class ThermalVideoTests(OperationalTestCase):
+    """El vídeo de cada análisis se guarda y se puede volver a ver."""
+
+    def setUp(self):
+        self.media = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.media, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=self.media)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def _analysis(self, key):
+        return ThermalAnalysis.objects.create(
+            user=self.manager, filename='v.mp4', slot='almuerzo', video_key=key,
+            recorded_at=datetime(2026, 11, 26, 13, 0, tzinfo=LOCAL),
+        )
+
+    @patch('core.views.analyze_thermal_video', return_value=(200, THERMAL_RESULT))
+    def test_upload_keeps_the_video_in_the_local_copy(self, _thermal):
+        with patch('core.services._bucket_name', return_value=''):
+            self.client.force_login(self.manager)
+            video = SimpleUploadedFile('salon.mp4', b'contenido-del-video', content_type='video/mp4')
+            response = self.client.post(reverse('api_thermal'), {'file': video, 'fecha': '2026-11-26', 'hora': '13:00'})
+        self.assertEqual(response.status_code, 201)
+        analysis = ThermalAnalysis.objects.get()
+        self.assertTrue(analysis.video_key.startswith('local:optiflow/analisis/videos/'))
+        self.assertTrue(analysis.video_key.endswith('.mp4'))
+        self.assertEqual(response.json()['video_url'], reverse('thermal_video', args=[analysis.pk]))
+        served = self.client.get(response.json()['video_url'])
+        self.assertEqual(served.status_code, 200)
+        self.assertEqual(b''.join(served.streaming_content), b'contenido-del-video')
+
+    def test_local_video_supports_range_requests(self):
+        path = self.media / 'cloud_s3' / 'optiflow' / 'videos' / 'a.mp4'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'0123456789')
+        analysis = self._analysis('local:optiflow/videos/a.mp4')
+        self.client.force_login(self.waiter)
+        url = reverse('thermal_video', args=[analysis.pk])
+        partial = self.client.get(url, HTTP_RANGE='bytes=2-5')
+        self.assertEqual(partial.status_code, 206)
+        self.assertEqual(partial['Content-Range'], 'bytes 2-5/10')
+        self.assertEqual(b''.join(partial.streaming_content), b'2345')
+        tail = self.client.get(url, HTTP_RANGE='bytes=7-')
+        self.assertEqual(b''.join(tail.streaming_content), b'789')
+        self.assertEqual(self.client.get(url, HTTP_RANGE='bytes=20-').status_code, 416)
+
+    def test_video_path_cannot_escape_the_media_folder(self):
+        analysis = self._analysis('local:../../settings.py')
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(reverse('thermal_video', args=[analysis.pk])).status_code, 404)
+
+    @patch('core.views.get_s3_presigned_url', return_value='https://s3.example/v.mp4?firma')
+    def test_s3_video_redirects_to_a_temporary_url(self, _presigned):
+        analysis = self._analysis('optiflow/videos/a.mp4')
+        self.client.force_login(self.waiter)
+        response = self.client.get(reverse('thermal_video', args=[analysis.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], 'https://s3.example/v.mp4?firma')
+
+    def test_analysis_without_video_returns_404_and_needs_login(self):
+        analysis = self._analysis('')
+        url = reverse('thermal_video', args=[analysis.pk])
+        self.assertEqual(self.client.get(url).status_code, 302)  # al login
+        self.client.force_login(self.waiter)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 class TableOccupancyTests(TestCase):
-    """Reglas de ocupación por mesa sin servicios."""
+    """Reglas de ocupación por mesa y paso de las mesas del vídeo al plano, sin servicios."""
 
-    POINTS = {'m1': (0.2, 0.5), 'm2': (0.8, 0.5)}
+    REGIONS = {'m1': [0.15, 0.4, 0.1, 0.1], 'm2': [0.75, 0.4, 0.1, 0.1]}
 
     @staticmethod
     def _sample(*feet):
@@ -269,14 +420,30 @@ class TableOccupancyTests(TestCase):
         timeline = [
             self._sample((0.2, 0.5)),
             self._sample((0.2, 0.5), (0.8, 0.5)),
-            self._sample((0.21, 0.5)),
+            self._sample((0.21, 0.52)),  # sentado: los pies algo fuera de la mesa
             self._sample(),
         ]
-        states = classify_tables(timeline, self.POINTS)
+        states = classify_tables(timeline, self.REGIONS)
         self.assertEqual(states['m1']['state'], 'ocupada')  # 3 de 4 muestras
         self.assertEqual(states['m2']['state'], 'activa')  # 1 de 4: alguien pasó o atendió
-        self.assertEqual(classify_tables([self._sample()], self.POINTS)['m1']['state'], 'disponible')
+        self.assertEqual(classify_tables([self._sample()], self.REGIONS)['m1']['state'], 'disponible')
 
     def test_people_far_from_every_table_are_not_assigned(self):
-        states = classify_tables([self._sample((0.5, 0.05))], self.POINTS)
+        states = classify_tables([self._sample((0.5, 0.05))], self.REGIONS)
         self.assertEqual({s['state'] for s in states.values()}, {'disponible'})
+
+    def test_video_tables_become_numbered_regions(self):
+        regions = regions_from_video(VIDEO_TABLES[:2])
+        self.assertEqual(list(regions), ['mesa01', 'mesa02'])
+        self.assertEqual(regions['mesa02'], VIDEO_TABLES[1]['box'])
+
+    def test_layout_places_every_video_table_and_widens_the_plan(self):
+        base = {'columns': 5, 'rows': 5, 'zones': [], 'tables': []}
+        layout = layout_from_video(VIDEO_TABLES, base)
+        self.assertEqual(len(layout['tables']), 10)
+        self.assertEqual(layout['columns'], 6)  # 5 mesas por fila + la columna de la cocina
+        nodes = [t['node'] for t in layout['tables']]
+        self.assertEqual(len(set(nodes)), 10)
+        self.assertTrue(all(int(n.split(',')[0]) >= 1 for n in nodes))  # la columna 0 queda libre
+        self.assertEqual({int(n.split(',')[1]) for n in nodes}, {1, 3})  # filas pares = pasillos
+        self.assertEqual(layout['tables'][0]['label'], 'Mesa 01')
