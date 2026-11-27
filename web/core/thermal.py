@@ -3,7 +3,9 @@
 Cada vídeo analizado (ThermalAnalysis) aporta el porcentaje del tránsito que pasa por las zonas
 A/B/C. Por franja se promedian esos porcentajes (ponderados por duración), se clasifica cada zona
 como normal/moderada/crítica y se pide al microservicio de rutas el camino de la cocina a cada
-mesa con y sin evitar las zonas críticas, para que el mesero sepa por dónde le conviene ir.
+mesa con y sin evitar las zonas críticas, para que el mesero sepa por dónde le conviene ir. El
+último vídeo de la franja se analiza además como un partido: sectores, cuellos de botella y
+momentos de más presión (ver bottlenecks.py).
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from django.utils import timezone
 
+from . import bottlenecks
 from .layout import get_layout
 from .models import ThermalAnalysis, readable_table_name
 from .services import ServiceUnavailable, calculate_route
@@ -252,5 +255,6 @@ def build_report(slot_key: str) -> Dict[str, Any]:
         'summary': summary,
         'routes': routes,
         'tips': waiter_tips(summary, routes, slot),
+        'bottlenecks': bottlenecks.for_analysis(summary['latest']) if summary else None,
         'thresholds': {'critical': CRITICAL_SHARE, 'moderate': MODERATE_SHARE},
     }

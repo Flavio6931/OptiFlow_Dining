@@ -50,7 +50,7 @@ Al iniciar con `ENABLE_DEMO_USERS=1` en `.env`, la consola de `iniciar.cmd` mues
 | **Saturación** | Semáforo por zonas (`A` Jardín, `B` Central, `C` Terraza) según minutos de permanencia: Normal (`≤ 2 min`), Moderada (`2.1–4 min`) y Crítica (`> 4 min`). |
 | **Indicadores** | Reporte claro de viajes realizados (directos vs. desvíos), entregas/retiros y tiempos por zona. |
 | **Visión OpenCV** | Conteo de personas desde foto o cámara en vivo (**YOLOX-S** de OpenCV Zoo con respaldo MobileNet-SSD/Haar/HOG). Actualiza automáticamente la saturación de las zonas para que Dijkstra esquive cuellos de botella. |
-| **Mapa térmico** | Analiza vídeos del salón con OpenCV (sustracción de fondo **MOG2** para el tránsito + **YOLOX** en modo preciso para las personas). El vídeo se guarda (S3 o copia local) y se puede **volver a ver** desde el historial con el **mapa de calor acumulándose en tiempo real** y las personas detectadas. YOLOX identifica las **mesas que se ven en el vídeo** (si el plano tiene 8 y el vídeo muestra 10, se usan 10), clasifica cada una como **ocupada, activa o disponible** y puede **rehacer el plano con esas mesas** y la saturación de zonas, con opción de restaurar el plano anterior. En la imagen del informe el salón se ve nítido y solo se pixelan las personas. El informe por franja horaria (desayuno 06–11, almuerzo 11–15, tarde 15–18, cena 18–22) muestra la zona más afectada y las **rutas recomendadas** de la cocina a cada mesa. |
+| **Mapa térmico** | Analiza vídeos del salón con OpenCV (sustracción de fondo **MOG2** a 10 fps para el tránsito + **YOLOX** para las personas): un vídeo de 3 minutos tarda ~30 s y la subida a S3 va en paralelo. El vídeo se guarda (S3 o copia local) y se puede **volver a ver** desde el historial con el **mapa de calor acumulándose en tiempo real** y las personas detectadas. YOLOX identifica las **mesas que se ven en el vídeo** (si el plano tiene 8 y el vídeo muestra 10, se usan 10), clasifica cada una como **ocupada, activa o disponible** y puede **rehacer el plano con esas mesas** y la saturación de zonas, con opción de restaurar el plano anterior. La imagen del informe es **térmica de punta a punta**, como el mapa de calor de un partido de fútbol (verde = poco tránsito, rojo = mucho), con solo las líneas del salón: nadie es reconocible. El informe analiza los **cuellos de botella** como un partido: 9 sectores (zonas A/B/C × fondo, centro y frente), tránsito y saturación de cada uno, el momento de más presión y los cruces entre zonas, con indicaciones para el turno. El informe por franja horaria (desayuno 06–11, almuerzo 11–15, tarde 15–18, cena 18–22) muestra la zona más afectada y las **rutas recomendadas** de la cocina a cada mesa. |
 | **Cloud AWS S3** | Resguardo opcional de las fotografías analizadas en un bucket S3 privado (si no hay claves AWS configuradas, opera en modo local sin bloquear la app). |
 
 ---
@@ -100,13 +100,13 @@ OptiFlow_Dining/
 Con el entorno virtual creado, ejecuta desde la raíz del proyecto:
 
 ```powershell
-# 1. Suite principal de Django (94 pruebas)
+# 1. Suite principal de Django (105 pruebas)
 .\.venv\Scripts\python.exe web\manage.py test core
 
 # 2. Microservicio de Ruteo Dijkstra (7 pruebas)
 .\.venv\Scripts\python.exe -m unittest discover -s services\routing -p "test_*.py"
 
-# 3. Microservicio de Visión OpenCV (15 pruebas)
+# 3. Microservicio de Visión OpenCV (21 pruebas)
 .\.venv\Scripts\python.exe -m unittest discover -s services\vision -p "test_*.py"
 ```
 

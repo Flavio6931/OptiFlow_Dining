@@ -156,7 +156,7 @@
       <div class="thermal-scale" aria-hidden="true">
         <span>Poco tránsito</span><i></i><span>Mucho tránsito</span>
       </div>
-      <p class="thermal-note">Las personas aparecen pixeladas: el informe no guarda imágenes en las que se reconozca a nadie.</p>
+      <p class="thermal-note">Todo el encuadre se tiñe según el tránsito, como el mapa de calor de un partido: del salón solo quedan las líneas (paredes, mesas, sillas), así que no se reconoce a nadie.</p>
     </section>
 
     <section class="panel-card">
@@ -192,6 +192,88 @@
       </div>
     </section>
   </div>
+
+  {% if bottlenecks %}
+    <section class="panel-card thermal-bottlenecks" aria-labelledby="thermal-bn-title">
+      <div class="card-heading">
+        <div>
+          <h2 id="thermal-bn-title">Cuellos de botella</h2>
+          <p>El último vídeo de la franja, analizado como un partido: el salón dividido en 9 sectores (zonas A/B/C por fondo, centro y frente), dónde se concentra el paso y en qué momentos aprieta más.</p>
+        </div>
+      </div>
+      <div class="thermal-bn-layout">
+        <figure class="thermal-pitch">
+          <div class="thermal-pitch-grid" style="aspect-ratio: {{ summary.latest.frame_aspect|stringformat:'.4f' }}"
+               role="img" aria-label="Tránsito por sector del último vídeo">
+            {% for line in bottlenecks.sectors %}{% for c in line %}
+              <div class="thermal-pitch-cell level-{{ c.level }}{% if c.rank %} is-bottleneck{% endif %}">
+                {% if c.rank %}<span class="thermal-pitch-rank" aria-label="Cuello de botella {{ c.rank }}">{{ c.rank }}</span>{% endif %}
+                <strong>{{ c.transit|floatformat:0 }} %</strong>
+                <small>{{ c.zone }} · {{ c.row }}</small>
+              </div>
+            {% endfor %}{% endfor %}
+          </div>
+          <figcaption>Parte del tránsito que pasa por cada sector. Arriba, el fondo del salón; abajo, lo más cercano a la cámara. Los números marcan los cuellos de botella.</figcaption>
+        </figure>
+
+        <div class="thermal-bn-list">
+          {% for c in bottlenecks.bottlenecks %}
+            <article class="thermal-bn-item level-{{ c.level }}">
+              <span class="thermal-bn-rank">{{ c.rank }}</span>
+              <div>
+                <h3>{{ c.label }}
+                  <span class="badge-tag thermal-tag-{{ c.level }}">{% if c.level == 'critica' %}Crítico{% else %}Moderado{% endif %}</span>
+                </h3>
+                {% if c.near %}<p>Junto a {{ c.near|join:" y " }}</p>{% endif %}
+                <ul class="thermal-bn-stats">
+                  <li><strong>{{ c.transit|floatformat:0 }} %</strong> del tránsito</li>
+                  <li>{% if c.crowd_pct %}<strong>{{ c.crowd_pct|floatformat:0 }} %</strong> del vídeo saturado{% else %}Sin saturación{% endif %}</li>
+                  <li>{% if c.peak_people %}<strong>{{ c.peak_people }}</strong> de pie a la vez ({{ c.peak_at }}){% else %}Nadie se queda de pie{% endif %}</li>
+                </ul>
+              </div>
+            </article>
+          {% empty %}
+            <p class="thermal-note">No se ven cuellos de botella: el paso está repartido y nadie se queda bloqueado en los pasillos.</p>
+          {% endfor %}
+          {% if bottlenecks.crossings %}
+            <div class="thermal-bn-crossings">
+              <span>Cruces entre zonas</span>
+              {% for x in bottlenecks.crossings %}<strong>Zona {{ x.pair }} · {{ x.count }}</strong>{% endfor %}
+            </div>
+          {% endif %}
+          <p class="thermal-note">Saturado: {{ bottlenecks.crowd_threshold }} o más personas de pie en el pasillo de un mismo sector a la vez (fuera de las mesas). De media hubo {{ bottlenecks.standing_avg|floatformat:1 }} personas de pie en el encuadre.</p>
+        </div>
+      </div>
+
+      <div class="thermal-momentum">
+        <div class="thermal-momentum-head">
+          <h3>Presión a lo largo del vídeo</h3>
+          <div class="thermal-momentum-legend" aria-hidden="true">
+            <span class="z-a">Zona A</span><span class="z-b">Zona B</span><span class="z-c">Zona C</span>
+          </div>
+        </div>
+        <p class="thermal-note">Personas de pie en los pasillos de cada zona, como el gráfico de dominio de un partido.{% if bottlenecks.peak %} El pico fue en el {{ bottlenecks.peak.at }}: {{ bottlenecks.peak.people }} personas, sobre todo en la Zona {{ bottlenecks.peak.zone }}.{% endif %}</p>
+        <div class="thermal-momentum-bars" role="img"
+             aria-label="Personas de pie por zona a lo largo del vídeo{% if bottlenecks.peak %}; pico en el {{ bottlenecks.peak.at }}{% endif %}">
+          {% for b in bottlenecks.timeline %}
+            <div class="thermal-momentum-col{% if b.peak %} is-peak{% endif %}" title="{{ b.start }} · A {{ b.zones.A }} · B {{ b.zones.B }} · C {{ b.zones.C }}">
+              <div class="thermal-momentum-stack">
+                <span class="z-c" style="height: {{ b.heights.C|stringformat:'.1f' }}%"></span>
+                <span class="z-b" style="height: {{ b.heights.B|stringformat:'.1f' }}%"></span>
+                <span class="z-a" style="height: {{ b.heights.A|stringformat:'.1f' }}%"></span>
+              </div>
+              <small>{{ b.start }}</small>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <h3 class="thermal-bn-subtitle">Indicaciones para el turno</h3>
+      <ul class="thermal-tip-list">
+        {% for tip in bottlenecks.tips %}<li>{{ tip }}</li>{% endfor %}
+      </ul>
+    </section>
+  {% endif %}
 
   <section class="panel-card thermal-tips">
     <div class="card-heading">

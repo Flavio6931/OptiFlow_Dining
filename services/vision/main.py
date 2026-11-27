@@ -512,18 +512,27 @@ async def detect(file: UploadFile = File(...), mode: str = LIVE_DEFAULT_MODE) ->
 
 
 THERMAL_DETECT_WIDTH = 960  # el fotograma (640 px) se amplía para que el mosaico vea a los lejanos
+# Pasada de foto completa a 416 px: basta para las personas grandes (cerca de la cámara), que son las
+# únicas que el mosaico puede cortar, y cuesta la mitad que a 640. Con los vídeos de prueba detecta
+# lo mismo que a 640 (98-102 %) en un 20 % menos de tiempo.
+THERMAL_FULL_INPUT = 416
 
 
 def _thermal_people(frame: np.ndarray) -> List[Tuple[float, float, float, float, float]]:
     """Personas de un fotograma para el mapa térmico, en píxeles del fotograma recibido.
 
-    Se amplía a 960 px y se usa el modo preciso (foto completa + mosaico): con los vídeos de
-    prueba detecta el 85-98 % de las personas que ve el análisis de fotos, en un tercio del tiempo.
+    Se amplía a 960 px: foto completa a 416 px + mosaico de recortes de 640 px (los lejanos).
     """
     scale = THERMAL_DETECT_WIDTH / frame.shape[1]
     big = cv2.resize(frame, (THERMAL_DETECT_WIDTH, round(frame.shape[0] * scale)), interpolation=cv2.INTER_CUBIC)
-    people = _detect_people(big, live_mode='preciso')[0]
-    return [(x / scale, y / scale, w / scale, h / scale, score) for x, y, w, h, score in people]
+    boxes, scores = _detect_yolox(big, LIVE_TILE_LEVELS, THERMAL_FULL_INPUT)
+    if not boxes:
+        return []
+    kept = np.array(cv2.dnn.NMSBoxes(boxes, scores, PERSON_SCORE, NMS_IOU)).flatten()
+    return [
+        (*(v / scale for v in boxes[i]), scores[i])
+        for i in _drop_partial_duplicates(boxes, scores, kept)
+    ]
 
 
 TABLE_SCORE = 0.2  # las mesas lejanas salen con poca confianza; se filtran al juntar fotogramas

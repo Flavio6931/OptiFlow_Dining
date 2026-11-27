@@ -3,6 +3,7 @@ import base64
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from django.conf import settings
@@ -19,6 +20,7 @@ from rest_framework.response import Response
 
 import core.views as views_pkg
 
+from .. import bottlenecks
 from ..layout import get_layout
 from ..models import ThermalAnalysis, readable_table_name
 from ..services import LOCAL_KEY_PREFIX, VIDEO_SUFFIXES
@@ -131,6 +133,7 @@ def _payload(analysis, rows=None):
         'applied': analysis.applied_to_floor,
         'can_restore': analysis.layout_before is not None,
         'tables': rows if rows is not None else table_rows(analysis.table_states),
+        'bottlenecks': bottlenecks.for_analysis(analysis),
     }
 
 
@@ -166,11 +169,21 @@ def api_thermal(request):
         )
 
     raw = video.read()
-    try:
-        http_code, result = views_pkg.analyze_thermal_video(video.name, raw, video.content_type)
-    except views_pkg.ServiceUnavailable as exc:
-        return Response({'error': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    # El vídeo se guarda para poder volver a verlo con su mapa de calor (dentro de optiflow/analisis/,
+    # el prefijo en el que la política IAM del bucket permite escribir). La subida a S3 va en paralelo
+    # con el análisis: el gerente espera lo que tarde la más lenta de las dos, no la suma.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        video_upload = pool.submit(
+            views_pkg.optional_upload_s3, raw, video.name, video.content_type, VIDEO_FOLDER, VIDEO_SUFFIXES
+        )
+        try:
+            http_code, result = views_pkg.analyze_thermal_video(video.name, raw, video.content_type)
+        except views_pkg.ServiceUnavailable as exc:
+            http_code, result = status.HTTP_503_SERVICE_UNAVAILABLE, {'detail': str(exc)}
+        video_storage = video_upload.result()
     if http_code != 200:
+        # Un vídeo que no se pudo analizar no se queda guardado como copia local.
+        _discard_local(video_storage['key'])
         return Response({'error': result.get('detail', 'No se pudo analizar el vídeo.')}, status=http_code)
 
     heatmap_data = result.get('heatmap_image', '')
@@ -178,9 +191,6 @@ def api_thermal(request):
     if heatmap_data.startswith('data:image/jpeg;base64,'):
         image = base64.b64decode(heatmap_data.split(',', 1)[1])
         storage = views_pkg.optional_upload_s3(image, 'mapa_termico.jpg', 'image/jpeg')
-    # El vídeo se guarda para poder volver a verlo con su mapa de calor (dentro de optiflow/analisis/,
-    # el prefijo en el que la política IAM del bucket permite escribir).
-    video_storage = views_pkg.optional_upload_s3(raw, video.name, video.content_type, VIDEO_FOLDER, VIDEO_SUFFIXES)
 
     people_timeline = result.get('people_timeline', [])
     video_tables = result.get('tables', [])
@@ -268,6 +278,16 @@ def api_thermal_restore(request, pk):
         return Response({'error': 'Este análisis no cambió el plano.'}, status=status.HTTP_400_BAD_REQUEST)
     restore_floor(analysis.layout_before, analysis.table_states_before)
     return Response({'restored': True, 'tables_count': len(analysis.layout_before.get('tables', []))})
+
+
+def _discard_local(key):
+    """Borra la copia local de un vídeo (las de S3 no: la política IAM no permite borrar)."""
+    if not key.startswith(LOCAL_KEY_PREFIX):
+        return
+    try:
+        _local_video_path(key).unlink()
+    except (Http404, OSError):
+        logger.warning('No se pudo borrar la copia local %s del vídeo no analizado.', key, exc_info=True)
 
 
 def _local_video_path(key):

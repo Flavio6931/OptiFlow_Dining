@@ -11,9 +11,13 @@ Para cada vídeo se acumulan dos mapas:
   juntan las que se repiten: salen las mesas que se ven en el vídeo, sin depender del plano.
 
 El resultado se reparte en las zonas A/B/C (tercios horizontales de la imagen, la misma
-convención que el resto del análisis) y se dibuja sobre el fondo aprendido por MOG2. Ese fondo
-quita a quien camina, pero no a los clientes que siguen sentados: el salón se deja nítido y solo se
-pixelan las personas detectadas al final del vídeo, para que nadie sea reconocible en el informe.
+convención que el resto del análisis). La imagen del informe es térmica de punta a punta, como el
+mapa de calor de un partido de fútbol: todo el encuadre se tiñe según el tránsito (verde = poco,
+rojo = mucho) y del salón solo quedan el relieve y las líneas (paredes, mesas, sillas) en blanco,
+como las líneas del campo. Así nadie es reconocible y no hace falta pixelar a nadie.
+
+Para que el análisis sea rápido, MOG2 trabaja a ~10 fotogramas por segundo (los demás solo se
+saltan) y las personas se buscan en como mucho 60 fotogramas del vídeo.
 """
 import base64
 import math
@@ -33,13 +37,16 @@ THERMAL_MAX_SIZE: int = 60 * 1024 * 1024  # 60 MB por vídeo
 THERMAL_MAX_SECONDS: float = 180.0  # solo se analizan los primeros 3 minutos
 THERMAL_WIDTH: int = 640  # ancho de trabajo y de la imagen del informe
 THERMAL_DETECT_EVERY_S: float = 0.5  # una detección de personas cada medio segundo de vídeo...
-THERMAL_MAX_SAMPLES: int = 90  # ...pero como mucho 90 por vídeo (~0,45 s cada una en modo preciso)
+THERMAL_MAX_SAMPLES: int = 60  # ...pero como mucho 60 por vídeo (~0,3 s cada una)
+# MOG2 no necesita todos los fotogramas: a 10 por segundo el paso de una persona deja el mismo rastro
+# y un vídeo de 30 fps se procesa 3 veces más rápido (los fotogramas intermedios solo se saltan).
+PROCESS_FPS: float = 10.0
 THERMAL_GRID: Tuple[int, int] = (36, 64)  # filas × columnas del mapa guardado para comparar
 # Línea de tiempo para el reproductor: el calor acumulado hasta cada muestra, en enteros 0-100.
 # 45 × 80 celdas (8 px a 640 de ancho): bastante detalle para que no se vea borroso al ampliarlo.
 TIMELINE_GRID: Tuple[int, int] = (45, 80)
 MOTION_SIGMA: float = 5.0  # suavizado del mapa de tránsito (px a 640 de ancho): poco, para que se vea nítido
-TABLE_CHECKS: int = 10  # fotogramas en los que se buscan mesas
+TABLE_CHECKS: int = 8  # fotogramas en los que se buscan mesas (las mesas no se mueven)
 TABLE_MERGE_IOU: float = 0.3  # dos detecciones con este solape son la misma mesa
 TABLE_MIN_SEEN: float = 0.3  # una mesa debe verse en al menos el 30 % de esos fotogramas...
 TABLE_SURE_SCORE: float = 0.5  # ...salvo que alguna vez se haya detectado con mucha confianza
@@ -65,53 +72,94 @@ def _normalize(heat: np.ndarray) -> np.ndarray:
     return heat / peak if peak > 0 else heat
 
 
-# Privacidad sin emborronar el salón: el fondo se ve nítido y solo se pixelan las personas que
-# siguen en él al final del vídeo (el fondo de MOG2 recuerda los últimos ~10 s).
-PRIVACY_BLOCK: int = 10  # tamaño (px) de los bloques con que se pixela a cada persona
-PRIVACY_MARGIN: float = 0.15  # la caja de cada persona se amplía un 15 % para tapar bien
-BACKGROUND_MEMORY_S: float = 10.0
-HEAT_MIN: float = 0.04  # por debajo de este calor no se tiñe el salón
+# Imagen térmica completa, como el mapa de calor de un partido: escala de verde (poco tránsito) a
+# amarillo, naranja y rojo (mucho tránsito), en RGB.
+THERMAL_STOPS: Tuple[Tuple[float, Tuple[int, int, int]], ...] = (
+    (0.00, (22, 102, 54)),
+    (0.22, (52, 158, 64)),
+    (0.42, (168, 210, 52)),
+    (0.58, (250, 226, 58)),
+    (0.74, (250, 150, 40)),
+    (0.88, (232, 64, 34)),
+    (1.00, (156, 14, 26)),
+)
+RENDER_WIDTH: int = 1280  # el informe se dibuja al doble del ancho de trabajo: líneas y texto nítidos
+RENDER_SIGMA: float = 6.0  # suavizado extra del calor para la imagen (px a 640): manchas continuas
+HEAT_PERCENTILE: float = 99.5  # el calor se escala con este percentil: un solo punto no apaga el resto
+HEAT_GAMMA: float = 0.75  # realza el tránsito medio para que se vea color en todo el recorrido
+SHADE_BASE, SHADE_RANGE = 0.74, 0.36  # relieve del salón: el color se aclara u oscurece con el fondo
+EDGE_ALPHA: float = 0.38  # opacidad de las líneas del salón (paredes, mesas, sillas)
+EDGE_MIN_PIXELS: int = 30  # trazos más cortos son textura (suelo, ropa) y solo ensucian la imagen
 
 
-def _pixelate(image: np.ndarray, boxes: List[Person]) -> np.ndarray:
-    """Copia de `image` con cada caja (x, y, ancho, alto en px) pixelada: no se reconoce a nadie."""
-    out = image.copy()
-    h, w = out.shape[:2]
-    for x, y, bw, bh, *_ in boxes:
-        mx, my = bw * PRIVACY_MARGIN, bh * PRIVACY_MARGIN
-        x0, y0 = max(0, int(x - mx)), max(0, int(y - my))
-        x1, y1 = min(w, int(x + bw + mx)), min(h, int(y + bh + my))
-        if x1 - x0 < 2 or y1 - y0 < 2:
-            continue
-        region = out[y0:y1, x0:x1]
-        small = cv2.resize(region, (max(1, (x1 - x0) // PRIVACY_BLOCK), max(1, (y1 - y0) // PRIVACY_BLOCK)),
-                           interpolation=cv2.INTER_AREA)
-        out[y0:y1, x0:x1] = cv2.resize(small, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    return out
+def _palette() -> np.ndarray:
+    """Tabla de 256 colores (BGR) para cv2.applyColorMap a partir de THERMAL_STOPS."""
+    positions = [p for p, _ in THERMAL_STOPS]
+    levels = np.linspace(0, 1, 256)
+    rgb = np.stack([np.interp(levels, positions, [c[i] for _, c in THERMAL_STOPS]) for i in range(3)], axis=1)
+    return np.round(rgb[:, ::-1]).astype(np.uint8).reshape(256, 1, 3)
 
 
-def _render(background: np.ndarray, heat: np.ndarray, shares: Dict[str, float], people: Optional[List[Person]] = None) -> bytes:
-    """Mapa térmico (escala JET: azul = poco tránsito, rojo = mucho) sobre el salón, con las personas pixeladas."""
-    h, w = heat.shape
-    background = _pixelate(background, people or [])
-    color = cv2.applyColorMap((heat * 255).astype(np.uint8), cv2.COLORMAP_JET)
-    # Opacidad según el calor: las zonas sin tránsito dejan ver el salón nítido.
-    alpha = np.where(heat >= HEAT_MIN, 0.25 + 0.6 * np.power(heat, 0.7), 0)[..., None]
-    image = (background * (1 - alpha) + color * alpha).astype(np.uint8)
+PALETTE = _palette()
+
+
+def _thermal_layer(heat: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
+    """Calor (cualquier escala) → imagen de color del tamaño `size` (ancho, alto), sin huecos."""
+    smooth = cv2.GaussianBlur(heat.astype(np.float32), (0, 0), RENDER_SIGMA)
+    peak = float(np.percentile(smooth, HEAT_PERCENTILE)) or float(smooth.max())
+    level = np.clip(smooth / peak, 0, 1) if peak > 0 else np.zeros_like(smooth)
+    level = np.clip(cv2.resize(level, size, interpolation=cv2.INTER_CUBIC), 0, 1)
+    return cv2.applyColorMap(np.round(np.power(level, HEAT_GAMMA) * 255).astype(np.uint8), PALETTE)
+
+
+def _salon_lines(gray: np.ndarray) -> np.ndarray:
+    """Bordes del salón (Canny) sin los trazos cortos: quedan paredes, mesas y sillas."""
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (0, 0), 1.5), 50, 140)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
+    keep = np.zeros(count, bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= EDGE_MIN_PIXELS
+    return np.where(keep[labels], 255, 0).astype(np.uint8)
+
+
+def _render(
+    background: np.ndarray, heat: np.ndarray, shares: Dict[str, float], tables: Optional[List[Dict[str, Any]]] = None
+) -> bytes:
+    """Mapa térmico de todo el encuadre con el relieve y las líneas del salón, las mesas y las zonas."""
+    h0, w0 = heat.shape
+    w, h = RENDER_WIDTH, round(h0 * RENDER_WIDTH / w0)
+    k = w / 640  # escala de líneas y textos respecto al ancho de trabajo
+    color = _thermal_layer(heat, (w, h)).astype(np.float32)
+
+    gray = cv2.cvtColor(background, cv2.COLOR_BGR2GRAY)
+    relief = cv2.resize(cv2.GaussianBlur(gray, (0, 0), 1.5), (w, h), interpolation=cv2.INTER_CUBIC)
+    image = color * (SHADE_BASE + SHADE_RANGE * relief.astype(np.float32)[..., None] / 255)
+    edges = _salon_lines(gray)
+    edges = cv2.resize(edges, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)[..., None] / 255 * EDGE_ALPHA
+    image = np.clip(image * (1 - edges) + 255 * edges, 0, 255).astype(np.uint8)
+
+    for i, table in enumerate(tables or [], 1):
+        x, y, bw, bh = table['box']
+        p0, p1 = (round(x * w), round(y * h)), (round((x + bw) * w), round((y + bh) * h))
+        cv2.rectangle(image, p0, p1, (255, 255, 255), max(1, round(k)), cv2.LINE_AA)
+        label = f'M{i:02d}'
+        org = (p0[0] + round(4 * k), p0[1] + round(14 * k))
+        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.42 * k, (0, 0, 0), round(3 * k), cv2.LINE_AA)
+        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.42 * k, (255, 255, 255), max(1, round(k)), cv2.LINE_AA)
+
     # Franja oscura bajo las etiquetas (los vídeos de cámaras suelen llevar texto en esa zona)
-    image[:38] = (image[:38] * 0.35).astype(np.uint8)
-
+    band = round(38 * k)
+    image[:band] = (image[:band] * 0.35).astype(np.uint8)
     hottest = max(shares, key=shares.get) if any(shares.values()) else None
     for x in (w // 3, 2 * w // 3):
-        cv2.line(image, (x, 0), (x, h), (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.line(image, (x, 0), (x, h), (255, 255, 255), max(1, round(k)), cv2.LINE_AA)
     for i, zone in enumerate(ZONES):
         label = f'ZONA {zone}  {shares[zone]:.0f}%'
-        org = (10 + i * (w // 3), 26)
-        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 0, 0), 4, cv2.LINE_AA)
+        org = (round(10 * k) + i * (w // 3), round(26 * k))
+        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.62 * k, (0, 0, 0), round(4 * k), cv2.LINE_AA)
         text_color = (61, 123, 255) if zone == hottest else (255, 255, 255)
-        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.62, text_color, 2, cv2.LINE_AA)
+        cv2.putText(image, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.62 * k, text_color, round(2 * k), cv2.LINE_AA)
 
-    ok, encoded = cv2.imencode('.jpg', image, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    ok, encoded = cv2.imencode('.jpg', image, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
     if not ok:
         raise ValueError('No se pudo codificar el mapa térmico.')
     return encoded.tobytes()
@@ -191,25 +239,34 @@ def _analyze_capture(
     max_frames = int(THERMAL_MAX_SECONDS * fps)
     total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     seconds = min(total, max_frames) / fps if total > 0 else THERMAL_MAX_SECONDS
-    # En vídeos largos las muestras se espacian para que el análisis no pase de ~1 minuto.
+    # MOG2 ve ~PROCESS_FPS fotogramas por segundo; las muestras (personas) caen siempre en uno de ellos.
+    process_every = max(1, round(fps / PROCESS_FPS))
+    # En vídeos largos las muestras se espacian para que no pasen de THERMAL_MAX_SAMPLES.
     step_s = max(THERMAL_DETECT_EVERY_S, seconds / THERMAL_MAX_SAMPLES)
-    detect_every = max(1, round(step_s * fps))
-    expected_samples = max(1, int(seconds / step_s))
-    table_every = max(1, expected_samples // TABLE_CHECKS)  # cada cuántas muestras se buscan mesas
+    detect_every = process_every * max(1, round(step_s * fps / process_every))
+    expected_samples = max(1, math.ceil(seconds * fps / detect_every))
+    # Muestras en las que se buscan mesas, repartidas por todo el vídeo
+    table_samples = {round(i * (expected_samples - 1) / max(1, TABLE_CHECKS - 1)) for i in range(TABLE_CHECKS)}
     table_detections: List[List[Person]] = []
 
-    subtractor = cv2.createBackgroundSubtractorMOG2(history=int(fps * 10), varThreshold=32, detectShadows=True)
+    history = int(PROCESS_FPS * 10)  # el fondo recuerda los últimos ~10 s
+    subtractor = cv2.createBackgroundSubtractorMOG2(history=history, varThreshold=32, detectShadows=True)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     motion = None
     presence = None
     counts: List[int] = []
     snapshots: List[np.ndarray] = []  # calor acumulado (sin normalizar) en cada muestra
     people_timeline: List[Dict[str, Any]] = []
-    recent_people: List[List[Person]] = []  # personas de las últimas muestras, para pixelarlas
-    memory = max(1, math.ceil(BACKGROUND_MEMORY_S / step_s))
     frames = 0
+    motion_frames = 0  # fotogramas sumados al mapa de tránsito
 
     while frames < max_frames:
+        if frames % process_every:
+            # grab() avanza sin convertir ni copiar el fotograma: saltarlo cuesta muy poco.
+            if not capture.grab():
+                break
+            frames += 1
+            continue
         ok, frame = capture.read()
         if not ok:
             break
@@ -224,16 +281,16 @@ def _analyze_capture(
         mask = cv2.morphologyEx((mask == 255).astype(np.uint8), cv2.MORPH_OPEN, kernel)
         if frames >= fps:  # el primer segundo el fondo aún se está aprendiendo
             motion += mask
+            motion_frames += 1
 
         if frames % detect_every == 0:
             people = detect_people(frame)
             counts.append(len(people))
-            recent_people = [*recent_people[-(memory - 1):], people] if memory > 1 else [people]
             fh, fw = frame.shape[:2]
             for x, y, bw, bh, _score in people:
                 feet = (int(x + bw / 2), int(min(fh - 1, y + bh)))
                 cv2.circle(presence, feet, max(4, int(bw * 0.35)), 1.0, -1)
-            if detect_tables is not None and len(counts) % table_every == 1 % table_every:
+            if detect_tables is not None and len(counts) - 1 in table_samples:
                 table_detections.append(detect_tables(frame))
             snapshots.append(cv2.resize(motion, TIMELINE_GRID[::-1], interpolation=cv2.INTER_AREA))
             people_timeline.append({
@@ -249,7 +306,7 @@ def _analyze_capture(
     if frames < fps * 2:
         raise ValueError('El vídeo es demasiado corto: se necesitan al menos 2 segundos.')
 
-    motion = cv2.GaussianBlur(motion / frames, (0, 0), MOTION_SIGMA)
+    motion = cv2.GaussianBlur(motion / max(1, motion_frames), (0, 0), MOTION_SIGMA)
     presence = cv2.GaussianBlur(presence / max(1, len(counts)), (0, 0), PRESENCE_SIGMA)
     transit = _zone_shares(motion)
     occupancy = _zone_shares(presence)
@@ -264,6 +321,9 @@ def _analyze_capture(
     background = subtractor.getBackgroundImage()
     if background is None or background.shape != (*heat.shape, 3):
         background = np.zeros((*heat.shape, 3), np.uint8)
+
+    tables = merge_tables(table_detections, motion.shape[1], motion.shape[0])
+    image = _render(background, motion, transit, tables)
 
     return {
         'duration_s': round(frames / fps, 1),
@@ -281,9 +341,9 @@ def _analyze_capture(
         'heat_timeline': heat_timeline,
         'people_timeline': people_timeline,
         'frame_aspect': round(motion.shape[1] / motion.shape[0], 4),
-        'tables': merge_tables(table_detections, motion.shape[1], motion.shape[0]),
+        'tables': tables,
         'tables_checked': len(table_detections),
-        'heatmap_image': 'data:image/jpeg;base64,' + base64.b64encode(_render(background, heat, transit, [p for sample in recent_people for p in sample])).decode('ascii'),
+        'heatmap_image': 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii'),
     }
 
 
@@ -320,7 +380,7 @@ def thermal_bytes(
 
     result['elapsed_s'] = round(time.perf_counter() - started, 1)
     result['method'] = (
-        'OpenCV: sustracción de fondo MOG2 (tránsito) + YOLOX-S en modo preciso '
-        '(fotograma ampliado a 960 px + mosaico) para la ocupación'
+        f'OpenCV: sustracción de fondo MOG2 a {PROCESS_FPS:.0f} fps (tránsito) + YOLOX-S '
+        '(fotograma ampliado a 960 px: foto completa a 416 px + mosaico) para la ocupación'
     )
     return result

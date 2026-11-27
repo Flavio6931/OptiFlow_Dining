@@ -1,5 +1,6 @@
 """Pruebas unitarias del microservicio de visión (YOLOX con mosaico de recortes)."""
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -221,16 +222,58 @@ class TableMergeTests(unittest.TestCase):
         self.assertEqual(xs_ys, [(0.08, 0.15), (0.7, 0.14), (0.08, 0.69)])
 
 
-class PrivacyTests(unittest.TestCase):
-    def test_only_people_are_pixelated(self):
-        from services.vision.thermal import _pixelate
+class ThermalImageTests(unittest.TestCase):
+    """Imagen del informe: térmica de punta a punta, como el mapa de calor de un partido."""
 
-        rng = np.random.default_rng(0)
-        image = rng.integers(0, 255, (120, 160, 3), dtype=np.uint8)
-        out = _pixelate(image, [(40.0, 20.0, 30.0, 60.0, 0.9)])
-        self.assertTrue(np.array_equal(out[:, 120:], image[:, 120:]))  # el salón queda nítido
-        self.assertFalse(np.array_equal(out[30:70, 45:65], image[30:70, 45:65]))  # la persona no
-        self.assertTrue(np.array_equal(image, image.copy()))  # no modifica el original
+    @staticmethod
+    def _decode(jpeg: bytes) -> np.ndarray:
+        return cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+
+    def _hot_spot(self) -> np.ndarray:
+        heat = np.zeros((360, 640), np.float32)
+        cv2.circle(heat, (500, 250), 25, 1.0, -1)
+        return heat
+
+    def test_whole_frame_is_thermal_with_a_red_hot_spot(self):
+        from services.vision.thermal import RENDER_WIDTH, _render
+
+        background = np.full((360, 640, 3), 128, np.uint8)
+        image = self._decode(_render(background, self._hot_spot(), {'A': 10.0, 'B': 20.0, 'C': 70.0}))
+        self.assertEqual(image.shape[1], RENDER_WIDTH)
+        cold = image[400:, 40:200].reshape(-1, 3).mean(axis=0)  # sin tránsito: verde (BGR)
+        self.assertGreater(cold[1], cold[2])
+        self.assertGreater(cold[1], cold[0])
+        hot = image[500, 1000]  # (500, 250) a 640 px de ancho → (1000, 500) a 1280
+        self.assertGreater(int(hot[2]), int(hot[1]))  # mucho tránsito: rojo
+
+    def test_salon_colors_are_replaced_by_the_thermal_scale(self):
+        from services.vision.thermal import _render
+
+        background = np.zeros((360, 640, 3), np.uint8)
+        background[:, :] = (255, 0, 0)  # salón azul: en la imagen no debe quedar nada azul
+        image = self._decode(_render(background, self._hot_spot(), {'A': 33.0, 'B': 33.0, 'C': 34.0}))
+        below_band = image[90:].reshape(-1, 3).astype(int)
+        self.assertFalse(np.any((below_band[:, 0] > below_band[:, 1] + 40) & (below_band[:, 0] > below_band[:, 2] + 40)))
+
+    def test_detections_are_sampled_and_tables_checked_a_few_times(self):
+        from services.vision import thermal
+
+        calls = {'people': 0, 'tables': 0}
+
+        def people(frame):
+            calls['people'] += 1
+            return []
+
+        def tables(frame):
+            calls['tables'] += 1
+            return []
+
+        with patch.object(thermal, 'THERMAL_MAX_SAMPLES', 4):
+            result = thermal.thermal_bytes(ThermalMapTests._video(seconds=6), 'salon.avi', people, tables)
+        self.assertLessEqual(result['samples'], 5)
+        self.assertEqual(calls['people'], result['samples'])
+        self.assertLessEqual(calls['tables'], thermal.TABLE_CHECKS)
+        self.assertGreaterEqual(calls['tables'], 2)
 
 
 if __name__ == '__main__':

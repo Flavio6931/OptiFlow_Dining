@@ -10,7 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .. import layout as layout_module
+from .. import bottlenecks, layout as layout_module
 from ..models import TableState, ThermalAnalysis, Zone
 from ..services import ServiceUnavailable
 from ..table_occupancy import classify_tables, layout_from_video, regions_from_video
@@ -113,11 +113,11 @@ class ThermalReportTests(OperationalTestCase):
         self.assertEqual(analysis.hottest_zone, 'B')
         self.assertEqual(analysis.s3_key, 'optiflow/analisis/x.jpg')
         self.assertEqual(mocked_thermal.call_args.args[0], 'salon.mp4')
-        # Dos subidas: la imagen del mapa y el vídeo (para volver a verlo)
+        # Dos subidas: el vídeo (en paralelo con el análisis, para volver a verlo) y la imagen del mapa
         self.assertEqual(mocked_s3.call_count, 2)
-        heatmap_call, video_call = mocked_s3.call_args_list
-        self.assertEqual(heatmap_call.args[2], 'image/jpeg')
-        self.assertEqual(video_call.args[1:4], ('salon.mp4', 'video/mp4', 'analisis/videos'))
+        by_mime = {c.args[2]: c for c in mocked_s3.call_args_list}
+        self.assertEqual(set(by_mime), {'image/jpeg', 'video/mp4'})
+        self.assertEqual(by_mime['video/mp4'].args[1:4], ('salon.mp4', 'video/mp4', 'analisis/videos'))
         self.assertEqual(analysis.video_key, 'optiflow/analisis/x.jpg')  # el simulacro devuelve la misma clave
 
     def test_waiter_cannot_upload_videos(self):
@@ -370,6 +370,16 @@ class ThermalVideoTests(OperationalTestCase):
         self.assertEqual(served.status_code, 200)
         self.assertEqual(b''.join(served.streaming_content), b'contenido-del-video')
 
+    @patch('core.views.analyze_thermal_video', return_value=(400, {'detail': 'El archivo no contiene un vídeo legible.'}))
+    def test_failed_analysis_does_not_keep_the_local_copy(self, _thermal):
+        with patch('core.services._bucket_name', return_value=''):
+            self.client.force_login(self.manager)
+            video = SimpleUploadedFile('salon.mp4', b'roto', content_type='video/mp4')
+            response = self.client.post(reverse('api_thermal'), {'file': video, 'fecha': '2026-11-26', 'hora': '13:00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(ThermalAnalysis.objects.exists())
+        self.assertEqual(list((self.media / 'cloud_s3').rglob('*.mp4')), [])
+
     def test_local_video_supports_range_requests(self):
         path = self.media / 'cloud_s3' / 'optiflow' / 'videos' / 'a.mp4'
         path.parent.mkdir(parents=True)
@@ -447,3 +457,108 @@ class TableOccupancyTests(TestCase):
         self.assertTrue(all(int(n.split(',')[0]) >= 1 for n in nodes))  # la columna 0 queda libre
         self.assertEqual({int(n.split(',')[1]) for n in nodes}, {1, 3})  # filas pares = pasillos
         self.assertEqual(layout['tables'][0]['label'], 'Mesa 01')
+
+
+def _person(feet_x, feet_y, height=0.15):
+    """Caja (x, y, ancho, alto) de una persona con los pies en (feet_x, feet_y)."""
+    return [feet_x - 0.02, feet_y - height, 0.04, height]
+
+
+# Dos mesas lejos del pasillo central; el mapa de tránsito se concentra en el centro de la imagen.
+BN_REGIONS = {'mesa01': [0.40, 0.20, 0.08, 0.06], 'mesa02': [0.55, 0.56, 0.08, 0.06]}
+BN_HEAT = [[10 if 3 <= r <= 5 and 3 <= c <= 5 else 1 for c in range(9)] for r in range(9)]
+BN_TIMELINE = [
+    {'t': i * 0.5, 'people': [
+        _person(0.49, 0.5), _person(0.53, 0.52),  # dos personas de pie en el pasillo central
+        _person(0.44, 0.27),  # sentada en la Mesa 01: no cuenta
+        _person(0.08, 0.1), _person(0.12, 0.12),  # personal de pie al fondo, donde casi nadie camina
+    ]}
+    for i in range(10)
+]
+
+
+class BottleneckTests(TestCase):
+    """Cuellos de botella al estilo de un partido: sectores, saturación, presión y cruces."""
+
+    def _report(self, timeline=BN_TIMELINE, heat=BN_HEAT):
+        return bottlenecks.analyze(timeline, heat, BN_REGIONS, step_s=0.5, aspect=16 / 9, duration=5.0)
+
+    def test_busy_crowded_aisle_is_the_bottleneck(self):
+        report = self._report()
+        self.assertEqual(len(report['bottlenecks']), 1)
+        top = report['bottlenecks'][0]
+        self.assertEqual((top['label'], top['level'], top['rank']), ('Zona B · centro', 'critica', 1))
+        self.assertEqual(top['crowd_pct'], 100.0)
+        self.assertEqual(top['peak_people'], 2)
+        self.assertEqual(sorted(top['near']), ['Mesa 01', 'Mesa 02'])
+        self.assertGreater(top['transit'], 50)
+        self.assertIn('Mesa', report['tips'][0])
+
+    def test_people_standing_where_nobody_walks_are_not_a_bottleneck(self):
+        corner = self._report()['sectors'][0][0]  # Zona A · fondo
+        self.assertEqual(corner['crowd_pct'], 100.0)
+        self.assertEqual(corner['level'], 'normal')
+        self.assertEqual(corner['rank'], 0)
+
+    def test_people_at_tables_are_not_counted_as_standing(self):
+        report = self._report()
+        self.assertEqual(report['standing_avg'], 4.0)  # 5 personas, 1 sentada
+
+    def test_timeline_marks_the_moment_of_most_pressure(self):
+        timeline = [dict(s) for s in BN_TIMELINE]
+        timeline[7] = {'t': 3.5, 'people': [*BN_TIMELINE[7]['people'], _person(0.8, 0.85), _person(0.85, 0.9), _person(0.9, 0.8)]}
+        report = self._report(timeline)
+        self.assertEqual(len(report['timeline']), bottlenecks.TIMELINE_BUCKETS)
+        self.assertEqual(report['peak'], {'at': '0:04', 'people': 7, 'zone': 'C'})
+        peaks = [b for b in report['timeline'] if b['peak']]
+        self.assertEqual(len(peaks), 1)
+        self.assertAlmostEqual(sum(peaks[0]['heights'].values()), 100.0, delta=0.2)
+
+    def test_walker_crossing_from_zone_a_to_b_is_counted(self):
+        walk = [{'t': i * 0.5, 'people': [_person(0.25 + 0.04 * i, 0.8)]} for i in range(5)]
+        report = self._report(walk)
+        self.assertEqual(report['crossings'], [{'pair': 'A ⇄ B', 'zones': ['A', 'B'], 'count': 1}])
+
+    def test_quiet_video_has_no_bottlenecks(self):
+        flat = [[1] * 9 for _ in range(9)]
+        report = self._report([{'t': 0.0, 'people': []}, {'t': 0.5, 'people': []}], flat)
+        self.assertEqual(report['bottlenecks'], [])
+        self.assertIsNone(report['peak'])
+        self.assertIn('No se ven cuellos de botella', report['tips'][0])
+
+    def test_old_analyses_without_people_have_no_report(self):
+        self.assertIsNone(bottlenecks.analyze([], BN_HEAT, BN_REGIONS))
+
+
+class BottleneckReportPageTests(OperationalTestCase):
+    def _analysis(self, **extra):
+        return ThermalAnalysis.objects.create(
+            user=self.manager, filename='v.mp4', slot='almuerzo', duration_s=5.0, activity_pct=40.0,
+            recorded_at=datetime(2026, 11, 26, 13, 0, tzinfo=LOCAL),
+            zone_transit={'A': 10, 'B': 60, 'C': 30}, zone_occupancy={'A': 30, 'B': 40, 'C': 30},
+            hottest_zone='B', heatmap_data=HEATMAP, **extra,
+        )
+
+    @patch('core.thermal.calculate_route', side_effect=ServiceUnavailable('caído'))
+    def test_report_shows_bottlenecks_of_the_latest_video(self, _route):
+        self._analysis(people_timeline=BN_TIMELINE, heat_timeline=[BN_HEAT],
+                       video_tables=[{'box': box, 'score': 0.6, 'seen_pct': 80} for box in BN_REGIONS.values()])
+        self.client.force_login(self.waiter)
+        response = self.client.get(reverse('thermal'), {'franja': 'almuerzo'})
+        self.assertContains(response, 'Cuellos de botella')
+        self.assertContains(response, 'Zona B · centro')
+        self.assertContains(response, 'Presión a lo largo del vídeo')
+        self.assertContains(response, 'thermal-pitch-cell level-critica is-bottleneck')
+
+    @patch('core.thermal.calculate_route', side_effect=ServiceUnavailable('caído'))
+    def test_old_analysis_hides_the_section(self, _route):
+        self._analysis()
+        self.client.force_login(self.waiter)
+        response = self.client.get(reverse('thermal'), {'franja': 'almuerzo'})
+        self.assertNotContains(response, 'thermal-bn-title')
+
+    def test_replay_payload_includes_bottlenecks(self):
+        analysis = self._analysis(people_timeline=BN_TIMELINE, heat_timeline=[BN_HEAT])
+        self.client.force_login(self.waiter)
+        data = self.client.get(reverse('api_thermal_detail', args=[analysis.pk])).json()
+        self.assertEqual(data['bottlenecks']['bottlenecks'][0]['label'], 'Zona B · centro')

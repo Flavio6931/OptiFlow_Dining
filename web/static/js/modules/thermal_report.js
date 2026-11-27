@@ -7,10 +7,14 @@
   const { $, csrf, toast, escapeHtml } = OptiFlow;
 
   const STATE_COLORS = { disponible: '#10b981', activa: '#3b82f6', ocupada: '#ff7b3d' };
-  // Igual que la imagen del informe: sin calor no se tiñe; con calor, opacidad mínima para que se vea.
-  const HEAT_MIN = 0.04;
-  const HEAT_BASE_ALPHA = 0.25;
-  const HEAT_EXTRA_ALPHA = 0.6;
+  // Como la imagen del informe, todo el encuadre se tiñe (verde = poco tránsito, rojo = mucho); el vídeo
+  // se sigue viendo debajo porque la capa es semitransparente.
+  const THERMAL_STOPS = [
+    [0, [22, 102, 54]], [0.22, [52, 158, 64]], [0.42, [168, 210, 52]], [0.58, [250, 226, 58]],
+    [0.74, [250, 150, 40]], [0.88, [232, 64, 34]], [1, [156, 14, 26]],
+  ]; // los mismos que THERMAL_STOPS en services/vision/thermal.py
+  const HEAT_BASE_ALPHA = 0.5;
+  const HEAT_EXTRA_ALPHA = 0.38;
 
   let result = null; // datos del análisis que se está viendo (recién enviado o del historial)
   let videoUrl = ''; // URL de objeto del vídeo recién enviado (se libera al cambiar de vídeo)
@@ -88,10 +92,15 @@
     return { x: (w - shownW) / 2, y: (h - shownH) / 2, w: shownW, h: shownH };
   }
 
-  /** Escala de color JET (la misma del mapa térmico de OpenCV): azul → cian → amarillo → rojo. */
-  function jet(v) {
-    const c = (x) => Math.round(255 * Math.min(1, Math.max(0, x)));
-    return [c(1.5 - Math.abs(4 * v - 3)), c(1.5 - Math.abs(4 * v - 2)), c(1.5 - Math.abs(4 * v - 1))];
+  /** Color térmico (RGB) del valor v (0-1), interpolado entre THERMAL_STOPS. */
+  function thermalColor(v) {
+    const x = Math.min(1, Math.max(0, v));
+    const k = THERMAL_STOPS.findIndex(([pos]) => pos >= x);
+    if (k <= 0) return THERMAL_STOPS[0][1];
+    const [p0, c0] = THERMAL_STOPS[k - 1];
+    const [p1, c1] = THERMAL_STOPS[k];
+    const f = (x - p0) / (p1 - p0);
+    return c0.map((c, i) => Math.round(c + (c1[i] - c) * f));
   }
 
   /** Calor acumulado en el segundo t, interpolado entre las dos muestras más cercanas. */
@@ -117,12 +126,12 @@
     const img = hctx.createImageData(cols, rows);
     grid.forEach((row, r) => row.forEach((v, c) => {
       const value = v / 100;
-      const [red, green, blue] = jet(value);
+      const [red, green, blue] = thermalColor(value);
       const k = (r * cols + c) * 4;
       img.data[k] = red;
       img.data[k + 1] = green;
       img.data[k + 2] = blue;
-      img.data[k + 3] = value >= HEAT_MIN ? Math.round(255 * (HEAT_BASE_ALPHA + HEAT_EXTRA_ALPHA * Math.pow(value, 0.7))) : 0;
+      img.data[k + 3] = Math.round(255 * (HEAT_BASE_ALPHA + HEAT_EXTRA_ALPHA * Math.pow(value, 0.7)));
     }));
     hctx.putImageData(img, 0, 0);
     ctx.imageSmoothingEnabled = true; // la rejilla se amplía suavizada
@@ -222,11 +231,19 @@
         <small>${t.presence_pct} % del vídeo${t.changed ? ' · actualizada en el plano' : ''}</small>
       </li>`).join('');
     const elapsed = result.elapsed_s ? ` analizados en ${result.elapsed_s} s` : '';
+    const bn = result.bottlenecks;
+    const bnItems = (bn?.bottlenecks || []).map((c) => `
+      <li><strong>${escapeHtml(c.label)}</strong>${c.near?.length ? ` (junto a ${escapeHtml(c.near.join(' y '))})` : ''}:
+        ${Math.round(c.transit)} % del tránsito, ${c.crowd_pct > 0 ? `saturado el ${Math.round(c.crowd_pct)} % del vídeo` : 'sin gente parada'}.</li>`).join('');
+    const bnBlock = bn ? `
+      <h3 class="thermal-bn-subtitle">Cuellos de botella</h3>
+      ${bnItems ? `<ol class="thermal-result-bn">${bnItems}</ol>` : '<p class="thermal-note">No se ven cuellos de botella en este vídeo.</p>'}
+      ${bn.peak ? `<p class="thermal-note">Momento de más presión: ${escapeHtml(bn.peak.at)}, con ${bn.peak.people} personas de pie en los pasillos (sobre todo en la Zona ${escapeHtml(bn.peak.zone)}).</p>` : ''}` : '';
     box.innerHTML = `
       <div class="thermal-result-zones"><span>Tránsito:</span> ${zones}</div>
       <p class="thermal-note">Grabado el ${escapeHtml(result.recorded_at)} · ${result.people_avg} personas de media (pico ${result.people_peak}) · ${result.duration_s} s de vídeo${elapsed}.
       ${result.applied ? 'El plano de mesas y la saturación de zonas se actualizaron con este vídeo.' : 'Este vídeo no ha modificado el plano de mesas.'}</p>
-      <ul class="thermal-table-states">${rows}</ul>`;
+      <ul class="thermal-table-states">${rows}</ul>${bnBlock}`;
     setText('#thermal-tables-note', tablesNote());
 
     const apply = $('#thermal-apply');
@@ -322,8 +339,8 @@
     if (!file) return;
 
     button.disabled = true;
-    // El análisis tarda ~1 s por cada segundo de vídeo: se avisa para que nadie recargue la página.
-    setText('#thermal-status', `Analizando «${file.name}» con OpenCV… puede tardar alrededor de un segundo por cada segundo de vídeo.`, 'busy');
+    // Un vídeo de 3 minutos (lo máximo que se analiza) tarda ~30 s: se avisa para que nadie recargue la página.
+    setText('#thermal-status', `Analizando «${file.name}» con OpenCV… suele tardar menos de medio minuto.`, 'busy');
     try {
       const r = await fetch('/api/vision/termico/', {
         method: 'POST',
